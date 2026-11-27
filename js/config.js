@@ -10,16 +10,26 @@ export const CONFIG = {
   graceMs: 2500,          // stillness grace after entering (lets the tap/click pass)
   pingEveryMs: 2000,      // presence heartbeat
   maxLights: 150,         // render cap for stranger lights
-  liteMode: "auto",       // "auto" | "on" | "off" — reduced particles/shaders
+  liteMode: "auto",       // "auto" | "on" | "off" — reduced resolution/particles
+
+  // Test build: shows the test bar (sound, stillness detection, long-minute preview).
+  // Turn off for launch, or force with ?test=0 / ?test=1.
+  testing: new URLSearchParams(location.search).get("test") !== "0",
+
+  hudLineMs: 9000,        // the serif line fades after this, leaving the room
 };
 
+const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
 export const COPY = {
-  arrive: (n) => `${n.toLocaleString()} ${n === 1 ? "person is" : "people are"} here. don't do anything.`,
+  arrive: (n) => `${plural(n, "person is", "people are")} here. don't do anything.`,
   arriveSolo: "you are the first light in the room. don't do anything.",
-  counter: (sitting, out) => `${sitting.toLocaleString()} sitting · ${out.toLocaleString()} lights out today`,
-  longestToday: (ms, where) => ms > 0 ? `today's longest sit: ${fmt(ms)}${where ? ` · ${where}` : ""}` : "",
-  endLine: (ms) => `you lasted ${fmt(ms)}.`,
-  endStats: (out, pct) => `${out.toLocaleString()} lights went out while you sat.\ncalmer than ${pct}% of today's visitors.`,
+  counter: (sitting, out) => `${sitting.toLocaleString()} sitting · ${plural(out, "light", "lights")} out today`,
+  longestToday: (ms, where) => ms > 0 ? `longest today ${fmt(ms)}${where ? ` · ${where.toLowerCase()}` : ""}` : "",
+  hereNow: (n) => n > 0 ? `${plural(n, "light", "lights")} in the room right now` : "the room is empty. be the first light.",
+  endEyebrow: "your light went out",
+  endLine: (ms, n) => n > 1 ? `you were still for ${fmt(ms)}, with ${plural(n - 1, "stranger", "strangers")}.` : `you were still for ${fmt(ms)}.`,
+  endStats: (out, pct) => [`${plural(out, "light", "lights")} out today`, `calmer than ${pct}% of today's visitors`],
   shareText: (ms, n, pct) =>
     `I sat still for ${fmt(ms)} with ${n.toLocaleString()} strangers. My light stayed on. Calmer than ${pct}% of everyone today.`,
   siteUrl: () => location.origin,

@@ -5,13 +5,17 @@
 const USE_FILE = false;
 
 export class RainAudio {
-  constructor() { this.ctx = null; this.started = false; }
+  constructor() { this.ctx = null; this.started = false; this.muted = localStorage.getItem("qr-muted") === "1"; }
   start() {
     if (this.started) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     this.ctx = new AC();
     this.started = true;
+    // everything goes through one master gain so sound can be muted cleanly
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.muted ? 0 : 1;
+    this.master.connect(this.ctx.destination);
     if (USE_FILE) { this._file(); return; }
     // Brown-ish noise -> lowpass -> slow amplitude swell = rain on a window.
     const ctx = this.ctx;
@@ -32,7 +36,7 @@ export class RainAudio {
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass"; hp.frequency.value = 180;
     this.gain = ctx.createGain(); this.gain.gain.value = 0.0;
-    src.connect(lp); lp.connect(hp); hp.connect(this.gain); this.gain.connect(ctx.destination);
+    src.connect(lp); lp.connect(hp); hp.connect(this.gain); this.gain.connect(this.master);
     src.start();
     this.gain.gain.linearRampToValueAtTime(0.16, ctx.currentTime + 3);
     this._plinkTimer = setInterval(() => this._plink(), 900);
@@ -42,7 +46,7 @@ export class RainAudio {
       const src = this.ctx.createBufferSource();
       src.buffer = buf; src.loop = true;
       this.gain = this.ctx.createGain(); this.gain.gain.value = 0.16;
-      src.connect(this.gain); this.gain.connect(this.ctx.destination); src.start();
+      src.connect(this.gain); this.gain.connect(this.master); src.start();
     }).catch(() => {});
   }
   _plink() { // occasional droplet
@@ -52,8 +56,17 @@ export class RainAudio {
     g.gain.setValueAtTime(0.0, ctx.currentTime);
     g.gain.linearRampToValueAtTime(0.012 + Math.random() * 0.012, ctx.currentTime + 0.005);
     g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.09);
-    o.connect(g); g.connect(ctx.destination);
+    o.connect(g); g.connect(this.master);
     o.start(); o.stop(ctx.currentTime + 0.1);
+  }
+  // test build: sound on/off (remembered between visits)
+  setMuted(m) {
+    this.muted = m;
+    localStorage.setItem("qr-muted", m ? "1" : "0");
+    if (!this.ctx) return;
+    const g = this.master.gain, t = this.ctx.currentTime;
+    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(m ? 0 : 1, t + 0.4);
   }
   soften() { if (this.rainFilter) this.rainFilter.frequency.linearRampToValueAtTime(700, this.ctx.currentTime + 8); }
   chime() { // the light-out bell: a fifth, soft decay
@@ -64,7 +77,7 @@ export class RainAudio {
       o.type = "sine"; o.frequency.value = f;
       g.gain.setValueAtTime(v, ctx.currentTime);
       g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.8);
-      o.connect(g); g.connect(ctx.destination);
+      o.connect(g); g.connect(this.master);
       o.start(); o.stop(ctx.currentTime + 1.9);
     }
   }
@@ -77,7 +90,7 @@ export class RainAudio {
       g.gain.setValueAtTime(0.0001, ctx.currentTime);
       g.gain.linearRampToValueAtTime(0.02, ctx.currentTime + 6);
       g.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 55);
-      o.connect(g); g.connect(ctx.destination);
+      o.connect(g); g.connect(this.master);
       o.start(); o.stop(ctx.currentTime + 56);
     }
   }

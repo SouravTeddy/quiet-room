@@ -16,7 +16,7 @@ export class Presence {
     this.onState = onState; this.onOffline = onOffline;
     this.pingEveryMs = pingEveryMs;
     this.id = null; this.light = null;
-    this.state = "sit"; this.still = 0;
+    this.state = "out"; this.still = 0; // not sitting until the visitor enters
     this.online = false;
     this._backoff = 1000;
     this._connect();

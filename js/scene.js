@@ -1,174 +1,408 @@
-// Rain-on-a-window night scene. The atmosphere IS the product: wallpaper-grade
-// or don't ship it. Layers, far to near:
-//   1. bokeh city lights (defocused colored dots, slow twinkle)
-//   2. rain on glass (two point systems: fine mist + heavy streaks)
-//   3. warm lamp glow, bottom left, gentle flicker
-//   4. the sitters: soft amber lights drifting at parallax depths
-//   5. autonomous camera sway (the scene moves so the user doesn't have to)
-// Your own light is slightly larger and closer. Light-out = dim + fall.
-// Long minute = every light blooms and exposure rises for 60s.
+// The room. Looking out through a rain-covered window at a city at night.
+//
+// Pipeline, every frame:
+//   1. world  -> sharp target   the city, traffic and the sitters' lights (three.js)
+//   2. sharp  -> blurred target  separable gaussian at quarter resolution
+//   3. rain simulation updates the water map + mist (raindrops.js, 2D canvas)
+//   4. composite to screen       outside drops: blurred city behind fogged glass;
+//                                inside drops: the sharp city refracted (and flipped)
+//                                through each drop, lit by the lamp in the room.
+//
+// Colour: we work directly in display colours (no colour management), so the
+// palette in docs/ART-DIRECTION.md is exactly what lands on screen.
+// Warm = people (sitter lights) and the lamp. Everything else is cool.
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
+import { Raindrops } from "./raindrops.js";
 
-function dotTexture(inner = "rgba(255,255,255,1)", outer = "rgba(255,255,255,0)") {
-  const c = document.createElement("canvas"); c.width = c.height = 64;
+THREE.ColorManagement.enabled = false;
+
+const NIGHT = 0x0b1020;
+
+function softDot(size = 64, hardness = 0) {
+  const c = document.createElement("canvas"); c.width = c.height = size;
   const g = c.getContext("2d");
-  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 30);
-  grad.addColorStop(0, inner); grad.addColorStop(1, outer);
-  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
-  const t = new THREE.CanvasTexture(c); t.needsUpdate = true; return t;
+  const grad = g.createRadialGradient(size / 2, size / 2, size * 0.02 + hardness * size * 0.2, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.25, "rgba(255,255,255,0.55)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.NoColorSpace;
+  return t;
 }
+
+function liteAuto() {
+  if (CONFIG.liteMode === "on") return true;
+  if (CONFIG.liteMode === "off") return false;
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  const lowMem = (navigator.deviceMemory || 8) <= 4;
+  return coarse || lowMem;
+}
+
+const FS_VERT = /* glsl */`
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+// 4x4-ish box downsample (kills aliasing from the fine window grid before blurring).
+const DOWN_FRAG = /* glsl */`
+uniform sampler2D tex; uniform vec2 texel; varying vec2 vUv;
+void main() {
+  vec3 c = vec3(0.0);
+  for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++)
+    c += texture2D(tex, vUv + (vec2(float(x), float(y)) - 0.5) * texel).rgb;
+  gl_FragColor = vec4(c / 16.0, 1.0);
+}`;
+
+// Linear-sampled 9-tap gaussian.
+const BLUR_FRAG = /* glsl */`
+uniform sampler2D tex; uniform vec2 dir; varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(tex, vUv).rgb * 0.2270270270;
+  c += texture2D(tex, vUv + dir * 1.3846153846).rgb * 0.3162162162;
+  c += texture2D(tex, vUv - dir * 1.3846153846).rgb * 0.3162162162;
+  c += texture2D(tex, vUv + dir * 3.2307692308).rgb * 0.0702702703;
+  c += texture2D(tex, vUv - dir * 3.2307692308).rgb * 0.0702702703;
+  gl_FragColor = vec4(c, 1.0);
+}`;
+
+const COMPOSITE_FRAG = /* glsl */`
+uniform sampler2D tSharp, tBlur, tWater, tMist;
+uniform vec2 res;
+uniform float time, bright, lamp, refr, dbg;
+uniform vec2 lampPos;
+varying vec2 vUv;
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+
+void main() {
+  vec2 uv = vUv;
+  float aspect = res.x / res.y;
+
+  vec4 w = texture2D(tWater, uv);
+  float a = clamp(w.a * 20.0 - 5.0, 0.0, 1.0);          // crisp drop edges
+  vec2 n = (w.rg - 0.5) * 2.0; n.y = -n.y;               // canvas y-down -> uv y-up
+  float th = w.b;
+
+  // the world through a drop: refracted far enough that it flips, like a lens
+  vec2 off = n * refr * (0.55 + th * 0.45) / res;
+  vec3 seen = texture2D(tSharp, uv - off).rgb;
+  seen = mix(seen, texture2D(tBlur, uv - off).rgb, 0.18);
+  seen *= 1.12;
+
+  // light on the drop: the lamp in the room (warm), the sky outside (cool)
+  vec3 N = normalize(vec3(n * 1.35, 1.0));
+  vec2 toLamp = lampPos - uv; toLamp.x *= aspect;
+  vec3 L = normalize(vec3(toLamp, 0.42));
+  float lampFall = 1.0 / (1.0 + dot(toLamp, toLamp) * 3.5);
+  float specLamp = pow(max(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 60.0) * lampFall * lamp * smoothstep(0.25, 0.7, th);
+  float specSky = pow(max(dot(N, normalize(vec3(0.25, 0.75, 0.6) + vec3(0.0, 0.0, 1.0))), 0.0), 220.0) * smoothstep(0.35, 0.8, th);
+  float rim = smoothstep(0.5, 1.0, length(n));
+  seen = seen * (1.0 - rim * 0.5)
+       + vec3(1.0, 0.85, 0.62) * specLamp * 1.25
+       + vec3(0.62, 0.72, 0.92) * specSky * 0.18;
+
+  // the glass between drops: blurred city behind a breath of mist
+  vec3 blur = texture2D(tBlur, uv).rgb;
+  float mist = texture2D(tMist, uv).a;
+  vec3 fog = vec3(0.06, 0.072, 0.11);
+  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42);
+
+  vec3 col = mix(glass, seen, a);
+
+  // soft bloom from the lights behind the glass
+  col += blur * (0.16 + bright * 0.26);
+
+  // the lamp inside the room, in front of the glass
+  vec2 lp = uv - lampPos; lp.x *= aspect;
+  float d2 = dot(lp, lp);
+  col += vec3(1.0, 0.851, 0.627) * (exp(-d2 * 14.0) * 0.42 + exp(-d2 * 2.6) * 0.16) * lamp;
+  // its faint reflection on the glass
+  vec2 rp = uv - vec2(lampPos.x + 0.06, lampPos.y + 0.05); rp.x *= aspect;
+  col += vec3(1.0, 0.85, 0.63) * exp(-dot(rp, rp) * 60.0) * 0.05 * lamp * (1.0 - a);
+
+  // the long minute: the whole room brightens together
+  col *= 1.0 + bright * 0.38;
+
+  // vignette + film grain
+  vec2 q = uv - 0.5; q.x *= aspect * 0.78;
+  col *= 1.0 - smoothstep(0.32, 1.02, length(q)) * 0.62;
+  col += (hash(uv * res + fract(time * 0.37) * 91.0) - 0.5) * 0.014;
+
+  if (dbg > 0.5 && dbg < 1.5) col = texture2D(tSharp, uv).rgb;
+  if (dbg > 1.5 && dbg < 2.5) col = texture2D(tBlur, uv).rgb;
+  if (dbg > 2.5) col = vec3(texture2D(tMist, uv).a);
+  gl_FragColor = vec4(max(col, 0.0), 1.0);
+}`;
+
+// The city: sky, two layers of buildings with lit windows, all procedural.
+const CITY_VERT = /* glsl */`
+varying vec2 vP;
+void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+const CITY_FRAG = /* glsl */`
+uniform float time;
+varying vec2 vP;
+float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+// returns rgb, alpha = 1 inside a building
+vec4 skyline(vec2 p, float colW, float baseH, float varH, float seed, vec3 body, float winScale, float litChance) {
+  float c = floor(p.x / colW);
+  float hh = baseH + h1(c + seed) * varH;
+  // occasional tall tower
+  hh += step(0.86, h1(c * 1.7 + seed)) * varH * 0.9;
+  if (p.y > hh) return vec4(0.0);
+  vec3 col = body;
+  // windows: every building has its own floor height, offset and density
+  float bs = h1(c * 3.1 + seed);
+  vec2 cell = vec2(colW / floor(3.0 + h1(c + seed * 3.0) * 5.0), 0.34 + bs * 0.32) * winScale;
+  vec2 q = p - vec2(c * colW, h1(c * 5.3 + seed) * cell.y);
+  vec2 id = floor(q / cell) + vec2(c * 31.0, 0.0);
+  vec2 f = fract(q / cell);
+  float inWin = smoothstep(0.18, 0.3, f.x) * smoothstep(0.82, 0.7, f.x) * smoothstep(0.24, 0.36, f.y) * smoothstep(0.8, 0.68, f.y);
+  float epoch = floor(time / 47.0 + h2(id + seed) * 9.0);        // windows switch rarely
+  float density = litChance * (0.35 + 1.3 * h1(c * 7.7 + seed)); // some buildings asleep, some busy
+  float lit = step(1.0 - density, h2(id * 1.31 + epoch + seed));
+  float hue = h2(id + 7.0);
+  vec3 winCol = hue < 0.6 ? vec3(0.62, 0.74, 1.0) : (hue < 0.88 ? vec3(0.50, 0.86, 0.84) : vec3(0.88, 0.90, 1.0));
+  float topFade = smoothstep(hh, hh - 0.4, p.y);
+  col += winCol * inWin * lit * (0.25 + 0.75 * h2(id + 3.0)) * 1.0 * topFade;
+  // rooftop beacons
+  float beacon = step(0.9, h1(c * 2.3 + seed)) * smoothstep(0.18, 0.0, length(vec2(fract(p.x / colW) - 0.5, (p.y - hh) * 1.4)));
+  col += vec3(0.95, 0.35, 0.32) * beacon * (0.55 + 0.45 * sin(time * 1.3 + c));
+  return vec4(col, 1.0);
+}
+
+void main() {
+  vec2 p = vP;
+  // sky: overcast, lit from below by the city
+  vec3 col = mix(vec3(0.030, 0.042, 0.085), vec3(0.070, 0.082, 0.140), smoothstep(14.0, -2.0, p.y));
+  col += vec3(0.10, 0.07, 0.10) * exp(-pow((p.y + 1.0) / 5.0, 2.0)) * 0.55;
+  // slow clouds
+  float cl = h2(floor(vec2(p.x * 0.08 + time * 0.004, p.y * 0.25)));
+  col += vec3(0.02, 0.025, 0.04) * cl * smoothstep(0.0, 12.0, p.y);
+
+  vec4 far = skyline(p + vec2(3.0, 0.0), 1.9, -1.5, 6.5, 11.0, vec3(0.06, 0.07, 0.12), 0.7, 0.16);
+  col = mix(col, far.rgb, far.a * 0.92);
+  vec4 near = skyline(p + vec2(0.0, 2.0), 3.1, -4.0, 6.0, 3.0, vec3(0.018, 0.022, 0.04), 1.0, 0.12);
+  col = mix(col, near.rgb, near.a);
+  // haze where the street is
+  col += vec3(0.06, 0.07, 0.10) * smoothstep(-6.0, -12.0, p.y);
+  gl_FragColor = vec4(col, 1.0);
+}`;
 
 export class RainScene {
   constructor(canvas) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b1020);
-    this.scene.fog = new THREE.Fog(0x0b1020, 6, 26);
-    this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 60);
+    this.lite = liteAuto();
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.lite ? 1.25 : 2));
+    this.renderer.autoClear = true;
+
+    this.world = new THREE.Scene();
+    this.world.background = new THREE.Color(NIGHT);
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 80);
     this.camera.position.set(0, 0.4, 7);
-    this.lite = CONFIG.liteMode === "on";
-    this._build();
+
+    this.t0 = performance.now();
+    this.brighten = 0;
+    this.rainSoft = 0;
+    this.lights = new Map();
+    this.myLight = null;
+
+    this._buildWorld();
+    this._buildPost();
     this._resize();
     addEventListener("resize", () => this._resize());
-    this.t0 = performance.now();
-    this.brighten = 0; // 0..1 during the long minute
-    this.rainSoft = 0; // milestone: rain softens
   }
 
-  _build() {
-    const soft = dotTexture("rgba(255,255,255,1)", "rgba(255,255,255,0)");
+  _buildWorld() {
+    // city backdrop
+    this.cityMat = new THREE.ShaderMaterial({ vertexShader: CITY_VERT, fragmentShader: CITY_FRAG, uniforms: { time: { value: 0 } }, depthWrite: false });
+    const city = new THREE.Mesh(new THREE.PlaneGeometry(110, 60), this.cityMat);
+    city.position.set(0, 3, -30);
+    this.world.add(city);
 
-    // 1. bokeh city
-    const cityN = this.lite ? 60 : 140;
-    const cityPos = new Float32Array(cityN * 3);
-    const cityCol = new Float32Array(cityN * 3);
-    const palette = [new THREE.Color(0xffb35c), new THREE.Color(0x5f7bd9), new THREE.Color(0xd97b6c), new THREE.Color(0x7bd9c2)];
-    for (let i = 0; i < cityN; i++) {
-      cityPos[i * 3] = (Math.random() - 0.5) * 34;
-      cityPos[i * 3 + 1] = (Math.random() - 0.35) * 12;
-      cityPos[i * 3 + 2] = -16 - Math.random() * 8;
-      const col = palette[(Math.random() * palette.length) | 0].clone().multiplyScalar(0.5 + Math.random() * 0.5);
-      cityCol.set([col.r, col.g, col.b], i * 3);
+    const dot = softDot(64);
+
+    // street: lamps, traffic (headlights + tail lights), a few signs
+    const streetN = this.lite ? 70 : 130;
+    const pos = new Float32Array(streetN * 3), col = new Float32Array(streetN * 3);
+    this.traffic = [];
+    for (let i = 0; i < streetN; i++) {
+      const kind = Math.random();
+      let x = (Math.random() - 0.5) * 70, y, z, c, v = 0;
+      if (kind < 0.35) {        // street lamps: cool sodium-free LED
+        y = -6.2 + Math.random() * 0.4; z = -22 + Math.random() * 5;
+        c = [0.55, 0.66, 0.85];
+      } else if (kind < 0.62) { // headlights drifting one way
+        y = -7.6 + Math.random() * 0.3; z = -20 + Math.random() * 3; v = 0.5 + Math.random() * 0.6;
+        c = [0.78, 0.82, 0.92];
+      } else if (kind < 0.88) { // tail lights the other way
+        y = -7.9 + Math.random() * 0.3; z = -19 + Math.random() * 3; v = -(0.4 + Math.random() * 0.5);
+        c = [0.85, 0.22, 0.2];
+      } else {                  // signs: teal / blue
+        y = -5 + Math.random() * 4; z = -24 + Math.random() * 4;
+        c = Math.random() < 0.5 ? [0.3, 0.75, 0.72] : [0.35, 0.45, 0.95];
+      }
+      pos.set([x, y, z], i * 3);
+      const k = 0.6 + Math.random() * 0.5;
+      col.set([c[0] * k, c[1] * k, c[2] * k], i * 3);
+      this.traffic.push(v);
     }
-    const cityGeo = new THREE.BufferGeometry();
-    cityGeo.setAttribute("position", new THREE.BufferAttribute(cityPos, 3));
-    cityGeo.setAttribute("color", new THREE.BufferAttribute(cityCol, 3));
-    this.city = new THREE.Points(cityGeo, new THREE.PointsMaterial({
-      size: 1.5, map: soft, vertexColors: true, transparent: true, opacity: 0.55,
-      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    this.street = new THREE.Points(g, new THREE.PointsMaterial({
+      size: 1.15, map: dot, vertexColors: true, transparent: true, depthWrite: false,
+      blending: THREE.AdditiveBlending, sizeAttenuation: true,
     }));
-    this.scene.add(this.city);
+    this.world.add(this.street);
 
-    // 2. rain: mist (small, fast) + streaks (elongated via scale)
-    const mistN = this.lite ? 900 : 2600;
-    this.mist = this._rainPoints(mistN, 0.045, 0.35, soft);
-    const streakN = this.lite ? 60 : 160;
-    this.streaks = this._rainPoints(streakN, 0.16, 0.8, soft);
-    this.scene.add(this.mist, this.streaks);
-
-    // 3. lamp glow
-    const lampTex = dotTexture("rgba(255,217,160,0.9)", "rgba(255,217,160,0)");
-    this.lamp = new THREE.Sprite(new THREE.SpriteMaterial({ map: lampTex, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }));
-    this.lamp.position.set(-3.4, -2.1, -1.5);
-    this.lamp.scale.setScalar(5.5);
-    this.scene.add(this.lamp);
-
-    // 4. sitter lights (instanced sprites are overkill at <=150; use sprites)
-    this.lightTex = dotTexture("rgba(255,179,92,0.95)", "rgba(255,179,92,0)");
-    this.lights = new Map(); // key -> {sprite, phase, speed, out}
-    this.myLight = null;
+    // the sitters
+    this.lightTex = softDot(128);
   }
 
-  _rainPoints(n, size, opacity, tex) {
-    const pos = new Float32Array(n * 3);
-    const vel = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      pos[i * 3] = (Math.random() - 0.5) * 18;
-      pos[i * 3 + 1] = Math.random() * 12 - 3;
-      pos[i * 3 + 2] = -2 - Math.random() * 6;
-      vel[i] = 2.4 + Math.random() * 3.2;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    const pts = new THREE.Points(geo, new THREE.PointsMaterial({
-      size, map: tex, transparent: true, opacity, color: 0x8fa3c7,
-      depthWrite: false, sizeAttenuation: true,
-    }));
-    pts.userData.vel = vel;
-    return pts;
+  _buildPost() {
+    const rtOpts = { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, type: THREE.HalfFloatType };
+    this.rtSharp = new THREE.WebGLRenderTarget(4, 4, { ...rtOpts, depthBuffer: true });
+    this.rtA = new THREE.WebGLRenderTarget(4, 4, rtOpts);
+    this.rtB = new THREE.WebGLRenderTarget(4, 4, rtOpts);
+
+    this.quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.quadScene = new THREE.Scene();
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+    this.quad.frustumCulled = false;
+    this.quadScene.add(this.quad);
+
+    this.downMat = new THREE.ShaderMaterial({ vertexShader: FS_VERT, fragmentShader: DOWN_FRAG, uniforms: { tex: { value: null }, texel: { value: new THREE.Vector2() } }, depthTest: false, depthWrite: false });
+    this.blurMat = new THREE.ShaderMaterial({ vertexShader: FS_VERT, fragmentShader: BLUR_FRAG, uniforms: { tex: { value: null }, dir: { value: new THREE.Vector2() } }, depthTest: false, depthWrite: false });
+
+    this.rain = new Raindrops(400, 300, { lite: this.lite });
+    const tex = (c) => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.premultiplyAlpha = false; return t; };
+    this.waterTex = tex(this.rain.water);
+    this.mistTex = tex(this.rain.mist);
+
+    this.compMat = new THREE.ShaderMaterial({
+      vertexShader: FS_VERT, fragmentShader: COMPOSITE_FRAG, depthTest: false, depthWrite: false,
+      uniforms: {
+        tSharp: { value: this.rtSharp.texture }, tBlur: { value: this.rtB.texture },
+        tWater: { value: this.waterTex }, tMist: { value: this.mistTex },
+        res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 }, bright: { value: 0 },
+        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 }, lampPos: { value: new THREE.Vector2(0.1, 0.1) },
+      },
+    });
   }
 
-  _stepRain(pts, dt, wind = 0.4) {
-    const p = pts.geometry.attributes.position.array;
-    const v = pts.userData.vel;
-    for (let i = 0; i < v.length; i++) {
-      p[i * 3 + 1] -= v[i] * dt;
-      p[i * 3] += wind * dt * Math.sin(i);
-      if (p[i * 3 + 1] < -3.2) { p[i * 3 + 1] = 9 + Math.random() * 3; p[i * 3] = (Math.random() - 0.5) * 18; }
-    }
-    pts.geometry.attributes.position.needsUpdate = true;
-  }
-
+  // ---- sitters -------------------------------------------------------------
   addLight(key, x, y, z, mine = false) {
     if (this.lights.has(key)) return;
-    const mat = new THREE.SpriteMaterial({ map: this.lightTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+    const mat = new THREE.SpriteMaterial({
+      map: this.lightTex, color: new THREE.Color(mine ? 0xffc27a : 0xffb35c),
+      transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
     const s = new THREE.Sprite(mat);
     s.position.set(x, y, z);
-    s.scale.setScalar(mine ? 1.1 : 0.6 + Math.random() * 0.25);
-    this.scene.add(s);
-    this.lights.set(key, { sprite: s, phase: Math.random() * Math.PI * 2, speed: 0.3 + Math.random() * 0.5, born: performance.now(), out: false, base: s.scale.x });
+    const base = mine ? 0.95 : 0.38 + Math.random() * 0.14;
+    s.scale.setScalar(base);
+    this.world.add(s);
+    this.lights.set(key, { sprite: s, phase: Math.random() * Math.PI * 2, speed: 0.25 + Math.random() * 0.35, born: performance.now(), out: false, base, still: 0, mine, y0: y, x0: x });
     if (mine) this.myLight = key;
   }
+  setLightStill(key, ms) { const L = this.lights.get(key); if (L) L.still = ms; }
   removeLight(key, instant = false) {
     const L = this.lights.get(key);
     if (!L) return;
-    if (instant) { this.scene.remove(L.sprite); this.lights.delete(key); }
-    else L.out = true; // dims and falls over ~1.4s, then removed in tick
+    if (instant) { this.world.remove(L.sprite); L.sprite.material.dispose(); this.lights.delete(key); }
+    else L.out = true;
   }
-  myLightOut() { if (this.myLight) this.removeLight(this.myLight); }
+  addMyLight() {
+    if (this.myLight && this.lights.has(this.myLight)) this.removeLight(this.myLight, true);
+    const x = (Math.random() - 0.5) * 2.6, y = -0.35 + Math.random() * 0.6;
+    this.addLight("me", x, y, 3.1, true);
+  }
+  myLightOut() { if (this.myLight) this.removeLight(this.myLight); this.myLight = null; }
 
   setBrighten(v) { this.brighten = v; }
   setRainSoft(v) { this.rainSoft = v; }
 
+  // ---- frame ---------------------------------------------------------------
   tick() {
     const now = performance.now();
     const dt = Math.min((now - (this._last || now)) / 1000, 0.05);
     this._last = now;
     const t = (now - this.t0) / 1000;
+    const r = this.renderer;
 
-    // autonomous sway: the room breathes even when nobody moves
+    // the room breathes so you don't have to
     this.camera.position.x = Math.sin(t * 0.11) * 0.35;
     this.camera.position.y = 0.4 + Math.sin(t * 0.07) * 0.18;
     this.camera.lookAt(0, 0, -4);
 
-    const rainSpeed = 1 - this.rainSoft * 0.55;
-    this._stepRain(this.mist, dt * rainSpeed);
-    this._stepRain(this.streaks, dt * rainSpeed, 0.9);
-    this.streaks.material.opacity = 0.8 * rainSpeed;
+    this.cityMat.uniforms.time.value = t;
 
-    this.city.rotation.y = Math.sin(t * 0.02) * 0.02;
-    this.lamp.material.opacity = 0.72 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.2;
+    // traffic drifts
+    const p = this.street.geometry.attributes.position.array;
+    for (let i = 0; i < this.traffic.length; i++) {
+      const v = this.traffic[i]; if (!v) continue;
+      p[i * 3] += v * dt;
+      if (p[i * 3] > 36) p[i * 3] = -36; else if (p[i * 3] < -36) p[i * 3] = 36;
+    }
+    this.street.geometry.attributes.position.needsUpdate = true;
 
+    // sitters: elders glow brighter (by how long they've been still)
     for (const [key, L] of this.lights) {
       const s = L.sprite;
-      s.position.y += Math.sin(t * L.speed + L.phase) * 0.0009;
-      s.position.x += Math.cos(t * L.speed * 0.6 + L.phase) * 0.0006;
+      s.position.y = L.y0 + Math.sin(t * L.speed + L.phase) * 0.05 + (L.fall || 0);
+      s.position.x = L.x0 + Math.cos(t * L.speed * 0.6 + L.phase) * 0.04;
       const age = (now - L.born) / 1000;
-      let target = Math.min(age / 2.5, 1) * (0.55 + Math.min(age / 600, 1) * 0.45); // elders glow brighter
-      target *= 1 + this.brighten * 1.6;
+      const elder = Math.min(L.still / 600000, 1);
+      let target = Math.min(age / 2.5, 1) * (0.42 + elder * 0.58);
+      if (L.mine) target *= 0.88 + 0.12 * Math.sin(t * 0.9);
+      target *= 1 + this.brighten * 0.9;
+      let scale = L.base * (1 + elder * 0.25) * (1 + this.brighten * 0.6);
       if (L.out) {
         L.outT = (L.outT || 0) + dt;
-        target = Math.max(0, 1 - L.outT / 1.4) * 0.5;
-        s.position.y -= dt * 0.5;
-        if (L.outT > 1.5) { this.scene.remove(s); this.lights.delete(key); continue; }
+        target = Math.max(0, 1 - L.outT / 1.4) * 0.6;
+        L.fall = -L.outT * L.outT * 0.35;
+        scale *= 1 - Math.min(L.outT / 1.4, 1) * 0.4;
+        if (L.outT > 1.6) { this.world.remove(s); s.material.dispose(); this.lights.delete(key); continue; }
       }
+      s.scale.setScalar(scale);
       s.material.opacity += (target - s.material.opacity) * Math.min(dt * 3, 1);
     }
 
-    this.renderer.toneMappingExposure = 1 + this.brighten * 0.9;
-    this.renderer.render(this.scene, this.camera);
+    // 1. world
+    r.setRenderTarget(this.rtSharp);
+    r.render(this.world, this.camera);
+
+    // 2. downsample, then blur (two widening passes)
+    this.quad.material = this.downMat;
+    this.downMat.uniforms.tex.value = this.rtSharp.texture;
+    this.downMat.uniforms.texel.value.set(1 / this.rtSharp.width, 1 / this.rtSharp.height);
+    r.setRenderTarget(this.rtB); r.render(this.quadScene, this.quadCam);
+    this.quad.material = this.blurMat;
+    const u = this.blurMat.uniforms;
+    const bw = this.rtA.width, bh = this.rtA.height;
+    const pass = (src, dst, dx, dy) => { u.tex.value = src.texture; u.dir.value.set(dx / bw, dy / bh); r.setRenderTarget(dst); r.render(this.quadScene, this.quadCam); };
+    pass(this.rtB, this.rtA, 1.8, 0); pass(this.rtA, this.rtB, 0, 1.8);
+    pass(this.rtB, this.rtA, 3.2, 0); pass(this.rtA, this.rtB, 0, 3.2);
+
+    // 3. rain
+    this.rain.rate = 1 - this.rainSoft * 0.55;
+    this.rain.update(dt);
+    this.waterTex.needsUpdate = true;
+    this.mistTex.needsUpdate = true;
+
+    // 4. composite
+    const cu = this.compMat.uniforms;
+    cu.time.value = t;
+    cu.bright.value = this.brighten;
+    cu.lamp.value = 0.92 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.15;
+    this.quad.material = this.compMat;
+    r.setRenderTarget(null);
+    r.render(this.quadScene, this.quadCam);
   }
 
   snapshot() { this.tick(); return this.renderer.domElement; }
@@ -176,7 +410,25 @@ export class RainScene {
   _resize() {
     const w = innerWidth, h = innerHeight;
     this.renderer.setSize(w, h, false);
+    const pr = this.renderer.getPixelRatio();
+    const W = Math.round(w * pr), H = Math.round(h * pr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const sharpK = this.lite ? 0.6 : 0.8;
+    this.rtSharp.setSize(Math.round(W * sharpK), Math.round(H * sharpK));
+    this.rtA.setSize(Math.max(2, Math.round(W / 4)), Math.max(2, Math.round(H / 4)));
+    this.rtB.setSize(Math.max(2, Math.round(W / 4)), Math.max(2, Math.round(H / 4)));
+    // the glass simulation runs at reduced resolution; drops are smooth anyway
+    const simK = this.lite ? 0.38 : 0.5;
+    const simW = Math.min(1280, Math.round(w * simK)), simH = Math.round(simW * h / w);
+    this.rain.resize(simW, simH);
+    this.waterTex.dispose(); this.mistTex.dispose();
+    const tex = (c) => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.premultiplyAlpha = false; return t; };
+    this.waterTex = tex(this.rain.water); this.mistTex = tex(this.rain.mist);
+    const cu = this.compMat.uniforms;
+    cu.tWater.value = this.waterTex; cu.tMist.value = this.mistTex;
+    cu.res.value.set(W, H);
+    cu.refr.value = H * 0.26;
+    cu.lampPos.value.set(w < h ? 0.06 : 0.09, 0.1);
   }
 }

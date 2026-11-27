@@ -3,11 +3,16 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0b1020" />
 <title>the quiet room</title>
 <meta name="description" content="A room full of strangers doing nothing, together. One rule: don't touch anything." />
 <meta property="og:title" content="the quiet room" />
 <meta property="og:description" content="I sat still with strangers on the internet. My light stayed on." />
 <meta property="og:image" content="/og.png" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1020'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23ffb35c' opacity='.25'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23ffb35c'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;1,400;1,500&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="./css/style.css" />
 <script type="importmap">
 {
@@ -19,32 +24,50 @@
 </script>
 </head>
 <body>
-<canvas id="scene"></canvas>
-<div id="vignette"></div>
+<canvas id="scene" aria-hidden="true"></canvas>
 
+<!-- arrival -->
+<section id="enter" aria-label="the quiet room">
+  <div class="enter-inner">
+    <p class="eyebrow mono">the quiet room</p>
+    <h1 class="serif">a room full of strangers,<br />doing nothing, together.</h1>
+    <p class="rule mono">one rule&ensp;·&ensp;don't touch anything</p>
+    <button id="enterBtn" class="pill serif" type="button">enter the quiet</button>
+    <p id="enterCount" class="note mono">&nbsp;</p>
+  </div>
+  <p class="footnote mono">best with sound &nbsp;·&nbsp; any movement ends your sit</p>
+</section>
+
+<!-- while sitting -->
 <div id="hud" aria-live="polite">
   <div id="line1" class="serif"></div>
   <div id="line2" class="mono"></div>
 </div>
+<div id="timer" class="mono" aria-hidden="true"></div>
 
-<div id="enter">
-  <button id="enterBtn" class="serif">enter the quiet</button>
-  <div id="enterNote" class="mono">sound on, if you like</div>
-</div>
-
-<div id="end" hidden>
+<!-- after -->
+<section id="end" hidden aria-live="polite">
   <div id="endCard">
+    <p class="eyebrow mono" id="endEyebrow"></p>
     <div id="endTime" class="serif"></div>
-    <div id="endLine" class="serif small"></div>
+    <p id="endLine" class="serif"></p>
     <div id="endStats" class="mono"></div>
     <div class="row">
-      <button id="againBtn" class="serif">sit again</button>
-      <button id="shareBtn" class="serif">share</button>
+      <button id="againBtn" class="pill serif primary" type="button">sit again</button>
+      <button id="shareBtn" class="pill serif" type="button">share</button>
     </div>
   </div>
-</div>
+</section>
 
-<div id="offlineBadge" class="mono" hidden>offline — sitting alone, honestly</div>
+<div id="offlineBadge" class="mono" hidden>offline · sitting alone, honestly</div>
+
+<!-- test build only -->
+<div id="devbar" class="mono" hidden>
+  <span class="devtag">test build</span>
+  <button id="devSound" type="button" aria-pressed="true">sound on</button>
+  <button id="devStill" type="button" aria-pressed="true">stillness on</button>
+  <button id="devMinute" type="button">preview long minute</button>
+</div>
 
 <script type="module" src="./js/main.js"></script>
 </body>

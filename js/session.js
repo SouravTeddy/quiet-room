@@ -1,5 +1,5 @@
 // Session state machine: enter -> sitting -> out -> summary -> sit again.
-// Owns the timer, milestones, percentile, and the end screen.
+// Owns the timer, milestones, the long minute, percentile, and the end screen.
 import { CONFIG, COPY, fmt } from "./config.js";
 
 // Percentile from a stillness-duration model (median sit ~75s).
@@ -7,6 +7,20 @@ import { CONFIG, COPY, fmt } from "./config.js";
 export function percentile(ms) {
   const p = 100 * (1 - Math.exp(-ms / 75000));
   return Math.max(1, Math.min(99, Math.round(p)));
+}
+
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// Seconds into the long minute (0..60), or -1 outside it.
+function longMinuteSeconds(previewStart) {
+  if (previewStart) {
+    const s = (performance.now() - previewStart) / 1000;
+    return s < 60 ? s : -1;
+  }
+  const d = new Date();
+  const { hour, minute } = CONFIG.longMinuteUtc;
+  if (d.getUTCHours() === hour && d.getUTCMinutes() === minute) return d.getUTCSeconds() + d.getUTCMilliseconds() / 1000;
+  return -1;
 }
 
 export class Session {
@@ -21,19 +35,16 @@ export class Session {
     document.getElementById("shareBtn").onclick = () => this.share();
   }
 
-  setServerState(s) {
-    this.lastState = s;
-    if (this.state === "sitting") this.hud.tick(s);
-    this._longMinute(s);
-  }
+  setServerState(s) { this.lastState = s; }
 
-  _longMinute(s) {
-    const active = !!(s.longMinute && s.longMinute.active);
-    if (active && !this._lm) {
-      this._lm = true;
-      this.audio.longMinuteChord();
-      this._lmRamp = 0;
-    } else if (!active) this._lm = false;
+  previewLongMinute() { this._preview = performance.now(); this._chordPlayed = false; }
+
+  // eases in over 8 s, holds, eases out over the last 10 s
+  _longMinute() {
+    const s = longMinuteSeconds(this._preview);
+    if (s < 0) { this._preview = null; this._chordPlayed = false; return 0; }
+    if (!this._chordPlayed) { this._chordPlayed = true; this.audio.longMinuteChord(); }
+    return smooth(0, 8, s) * (1 - smooth(50, 60, s));
   }
 
   enter() {
@@ -41,8 +52,12 @@ export class Session {
     this.state = "sitting";
     this.startedAt = performance.now();
     this._milestonesFired.clear();
-    this.hud.show(Math.max(0, (this.lastState?.now ?? 1) - 1));
+    this.scene.setRainSoft(0);
+    this.scene.addMyLight();
+    this.hud.show((this.lastState?.now ?? 0) + 1); // others already sitting, plus you
+    this.hud.timer(0);
     this.presence.sitAgain();
+    cancelAnimationFrame(this._raf);
     this._raf = requestAnimationFrame(() => this._loop());
   }
 
@@ -50,12 +65,11 @@ export class Session {
     if (this.state !== "sitting") return;
     const still = performance.now() - this.startedAt;
     this.presence.setStill(still);
+    this.scene.setLightStill("me", still);
+    this.hud.timer(still);
     // milestones: the room rewards lasting
     if (still > 10 * 60e3 && !this._milestonesFired.has(10)) { this._milestonesFired.add(10); this.scene.setRainSoft(1); this.audio.soften(); }
-    // long-minute brightening eases in/out across the minute
-    const target = this._lm ? 1 : 0;
-    this._lmRamp = Math.min(1, Math.max(0, (this._lmRamp ?? 0) + (target ? 0.012 : -0.02)));
-    this.scene.setBrighten(this._lmRamp);
+    this.scene.setBrighten(this._longMinute());
     this.scene.tick();
     this._raf = requestAnimationFrame(() => this._loop());
   }
@@ -69,23 +83,26 @@ export class Session {
     this.audio.chime();
     this.hud.fadeOut();
     this.stillMs = still;
+    this.others = Math.max(0, (this.lastState?.now ?? 1) - 1); // strangers sitting with you
     this.pct = percentile(still);
-    setTimeout(() => this._summary(), 1400); // let the light fall first
+    this._raf = requestAnimationFrame(() => this._idleLoop()); // keep the room alive
+    setTimeout(() => this._summary(), 1600); // let the light fall first
   }
 
   _summary() {
+    if (this.state !== "out") return;
     const out = this.lastState?.outToday ?? 0;
+        document.getElementById("endEyebrow").textContent = COPY.endEyebrow;
     document.getElementById("endTime").textContent = fmt(this.stillMs);
-    document.getElementById("endLine").textContent = COPY.endLine(this.stillMs);
-    document.getElementById("endStats").textContent = COPY.endStats(out, this.pct);
+    document.getElementById("endLine").textContent = COPY.endLine(this.stillMs, this.others + 1);
+    const stats = document.getElementById("endStats");
+    stats.replaceChildren(...COPY.endStats(out, this.pct).map((t) => { const d = document.createElement("div"); d.textContent = t; return d; }));
     this.endEl.hidden = false;
-    // keep the room rendering behind the summary
-    this._raf = requestAnimationFrame(() => this._idleLoop());
   }
 
   _idleLoop() {
     if (this.state === "sitting") return;
-    this.scene.setBrighten(0);
+    this.scene.setBrighten(this._longMinute());
     this.scene.tick();
     this._raf = requestAnimationFrame(() => this._idleLoop());
   }
@@ -93,7 +110,6 @@ export class Session {
   sitAgain() {
     this.endEl.hidden = true;
     cancelAnimationFrame(this._raf);
-    this.scene.setRainSoft(0);
     this.enter();
     this._rearm?.();
   }

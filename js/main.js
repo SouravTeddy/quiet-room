@@ -35,28 +35,55 @@ const presence = new Presence(
 
 // reconcile server light list with rendered lights
 const seen = new Set();
+const keyOf = (x, y, z) => `${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
 function syncLights(state) {
   if (!state.lights) return;
+  // my own light is drawn in the foreground by the scene; skip the server's copy of it
+  const mine = presence.light ? keyOf(presence.light.x, presence.light.y, presence.light.z) : null;
   const nowKeys = new Set();
-  state.lights.forEach((l, i) => {
-    const [x, y, z] = l;
-    const key = `${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
+  for (const [x, y, z, still] of state.lights) {
+    const key = keyOf(x, y, z);
+    if (key === mine) continue;
     nowKeys.add(key);
     if (!seen.has(key)) { seen.add(key); scene.addLight(key, x, y, z, false); }
-  });
+    scene.setLightStill(key, still || 0);
+  }
   for (const key of [...seen]) if (!nowKeys.has(key)) { seen.delete(key); scene.removeLight(key); }
 }
 
 session = new Session({ scene, audio, hud, presence });
 session.onRearm(() => stillness.arm());
 
-// my own light joins locally on enter; server light replaces on hello
 const enterEl = document.getElementById("enter");
 document.getElementById("enterBtn").addEventListener("click", () => {
   enterEl.classList.add("gone");
   preEnter = false;
-  const my = presence.light ?? { x: (Math.random() - 0.5) * 3, y: -0.6, z: 2.5 };
-  scene.addLight("me", my.x, my.y, my.z, true);
   session.enter();
   stillness.arm();
 }, { once: true });
+
+// ---- test build bar -------------------------------------------------------
+if (CONFIG.testing) {
+  window.__qr = { scene, session, audio, stillness }; // handle for debugging in the console
+  document.body.classList.add("testing");
+  const bar = document.getElementById("devbar");
+  bar.hidden = false;
+  // inputs aimed at the bar (and the "m" shortcut) never end a sit
+  stillness.ignore = (e) => (e.target && e.target.closest && e.target.closest("#devbar")) || (e.type === "keydown" && e.key && e.key.toLowerCase() === "m");
+
+  const soundBtn = document.getElementById("devSound");
+  const paintSound = () => { soundBtn.textContent = audio.muted ? "sound off" : "sound on"; soundBtn.setAttribute("aria-pressed", String(!audio.muted)); };
+  const toggleSound = () => { audio.setMuted(!audio.muted); paintSound(); };
+  soundBtn.addEventListener("click", toggleSound);
+  addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "m" && !e.repeat) toggleSound(); });
+  paintSound();
+
+  const stillBtn = document.getElementById("devStill");
+  stillBtn.addEventListener("click", () => {
+    stillness.enabled = !stillness.enabled;
+    stillBtn.textContent = stillness.enabled ? "stillness on" : "stillness off";
+    stillBtn.setAttribute("aria-pressed", String(stillness.enabled));
+  });
+
+  document.getElementById("devMinute").addEventListener("click", () => session.previewLongMinute());
+}

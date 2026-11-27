@@ -1,1 +1,1 @@
-web: uvicorn presence_server:app --host 0.0.0.0 --port $PORT
+web: uvicorn presence_server:app --host 0.0.0.0 --port $PORT --ws-max-size 16384

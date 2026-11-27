@@ -14,10 +14,12 @@ Deploy:      Railway -> start command: uvicorn presence_server:app --host 0.0.0.
 Protocol: see docs/ARCHITECTURE.md (same as the Cloudflare Worker flavor).
 """
 import asyncio
+import math
 import json
 import os
 import time
 import uuid
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib import request as urlreq
@@ -34,6 +36,16 @@ LONG_MINUTE_UTC = (15, 30)          # hour, minute UTC; 15:30 UTC = 21:00 IST
 TICK_SECONDS = 2.0
 LIGHT_SAMPLE = 150                  # lights shown: the longest-sitting people
 COUNTS_EVERY = 2                    # counts go out every 2nd tick (4 s); lights every tick
+
+# ---- limits (protect the budget from scripted crowds) -------------------------
+# All overridable with env vars. 0 turns a limit off (used by local load tests).
+MAX_CONNECTIONS = int(os.environ.get("MAX_CONNECTIONS", "4000"))    # whole room
+MAX_PER_IP = int(os.environ.get("MAX_PER_IP", "20"))                # mobile carriers share IPs; keep generous
+NEW_PER_IP_PER_MIN = int(os.environ.get("NEW_PER_IP_PER_MIN", "60"))
+MAX_MSG_BYTES = 512                 # real messages are < 120 bytes
+MAX_MSGS_PER_10S = 40               # a real browser sends ~5
+IDLE_SECONDS = 30                   # no ping for this long: the connection is a ghost
+TRUST_PROXY = os.environ.get("TRUST_PROXY") == "1"   # set on Railway: real IP comes from the proxy header
 
 
 app = FastAPI()
@@ -55,6 +67,8 @@ class Room:
         self.shown = {}             # id -> client: the lights every browser currently has
         self._tick = 0
         self._last_counts = None
+        self.per_ip = Counter()            # ip -> open connections
+        self.recent = defaultdict(deque)   # ip -> times of recent new connections
         self._load()
 
     @staticmethod
@@ -155,6 +169,20 @@ class Room:
             await asyncio.sleep(TICK_SECONDS)
             self._rollover_if_new_day()
             self.hours_total += len(self._sitting()) * TICK_SECONDS / 3600.0
+            # forget connection-rate history older than a minute
+            if self._tick % 30 == 0:
+                old = time.time() - 60
+                for ip in [i for i, q in self.recent.items() if not q or q[-1] < old]:
+                    del self.recent[ip]
+            # ghosts: connections that stopped checking in
+            cutoff = time.time() - IDLE_SECONDS
+            for ws, c in list(self.clients.items()):
+                if c["last_seen"] < cutoff:
+                    self.leave(ws)
+                    try:
+                        await ws.close(code=4003)
+                    except Exception:
+                        pass
             msg = self._update()
             if not msg or not self.clients:
                 continue
@@ -166,13 +194,28 @@ class Room:
                 except Exception:
                     dead.append(ws)
             for ws in dead:
-                self.clients.pop(ws, None)
+                self.leave(ws)
+
+    def admit(self, ip):
+        """None if this connection may join, else the reason it can't."""
+        if MAX_CONNECTIONS and len(self.clients) >= MAX_CONNECTIONS:
+            return "full"
+        if MAX_PER_IP and self.per_ip[ip] >= MAX_PER_IP:
+            return "busy"
+        if NEW_PER_IP_PER_MIN:
+            q, now = self.recent[ip], time.time()
+            while q and now - q[0] > 60:
+                q.popleft()
+            if len(q) >= NEW_PER_IP_PER_MIN:
+                return "busy"
+            q.append(now)
+        return None
 
     def _new_id(self):
         self._next_id += 1
         return format(self._next_id, "x")   # short ids keep messages small
 
-    def join(self, ws):
+    def join(self, ws, ip=""):
         client = {
             "id": self._new_id(),
             # elliptical field of lights: foreground low, background higher
@@ -180,14 +223,20 @@ class Room:
             "y": -1.0 + (uuid.uuid4().int % 400) / 100.0,   # -1..3
             "z": -4.0 + (uuid.uuid4().int % 600) / 100.0,   # -4..2
             "still": 0, "state": "out", "tz": "", "visitor": "", "sit_started": None,
-            "last_seen": time.time(),
+            "last_seen": time.time(), "ip": ip, "msgs": deque(),
         }
         self.clients[ws] = client
+        self.per_ip[ip] += 1
         return client
 
     def leave(self, ws, count_as_out=True):
         c = self.clients.pop(ws, None)
-        if c and count_as_out and c["state"] == "sit":
+        if not c:
+            return
+        self.per_ip[c["ip"]] -= 1
+        if self.per_ip[c["ip"]] <= 0:
+            del self.per_ip[c["ip"]]
+        if count_as_out and c["state"] == "sit":
             self.light_out(c)
 
     def light_out(self, c):
@@ -215,10 +264,34 @@ async def startup():
     room._task = asyncio.create_task(room.broadcast_loop())
 
 
+def _ms(v) -> float:
+    """A duration from a browser: finite, 0..24 h, or 0."""
+    f = float(v or 0)
+    return max(0.0, min(f, 24 * 3600e3)) if math.isfinite(f) else 0.0
+
+
+def client_ip(ws: WebSocket) -> str:
+    if TRUST_PROXY:
+        real = ws.headers.get("x-real-ip")
+        if real:
+            return real.strip()
+        fwd = ws.headers.get("x-forwarded-for", "")
+        if fwd:
+            return fwd.split(",")[-1].strip()   # the hop our proxy added
+    return ws.client.host if ws.client else "?"
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
-    client = room.join(ws)
+    ip = client_ip(ws)
+    why = room.admit(ip)
+    if why:
+        # tell the browser why, so it can say so honestly and retry later
+        await ws.send_text(json.dumps({"t": "busy", "why": why}))
+        await ws.close(code=4001 if why == "full" else 4002)
+        return
+    client = room.join(ws, ip)
     await ws.send_text(json.dumps({
         "t": "hello", "id": client["id"],
         "light": {"x": client["x"], "y": client["y"], "z": client["z"]},
@@ -227,27 +300,43 @@ async def ws_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
+            # spam guard: oversized messages are ignored, floods are dropped
+            now = time.time()
+            q = client["msgs"]
+            q.append(now)
+            while q and now - q[0] > 10:
+                q.popleft()
+            if len(q) > MAX_MSGS_PER_10S:
+                await ws.close(code=4004)
+                break
+            if len(raw) > MAX_MSG_BYTES:
+                continue
             try:
                 msg = json.loads(raw)
             except ValueError:
                 continue
-            t = msg.get("t")
-            if t == "hello":
-                client["tz"] = str(msg.get("tz", ""))[:64]
-                client["visitor"] = str(msg.get("visitor", ""))[:36].lower()
-            elif t == "ping":
-                client["still"] = max(0, min(float(msg.get("still", 0)), 24 * 3600e3))
-                client["state"] = "sit" if msg.get("state") == "sit" else "out"
-                client["last_seen"] = time.time()
-            elif t == "out":
-                if client["state"] == "sit":
-                    client["still"] = max(client["still"], min(float(msg.get("still", 0) or 0), 24 * 3600e3))
-                    room.light_out(client)
-            elif t == "sit":
-                resume = max(0.0, min(float(msg.get("still", 0) or 0), 24 * 3600e3))
-                client["state"] = "sit"
-                client["still"] = resume
-                client["sit_started"] = time.time() - resume / 1000
+            if not isinstance(msg, dict):
+                continue
+            client["last_seen"] = now
+            try:
+                t = msg.get("t")
+                if t == "hello":
+                    client["tz"] = str(msg.get("tz", ""))[:64]
+                    client["visitor"] = str(msg.get("visitor", ""))[:36].lower()
+                elif t == "ping":
+                    client["still"] = _ms(msg.get("still"))
+                    client["state"] = "sit" if msg.get("state") == "sit" else "out"
+                elif t == "out":
+                    if client["state"] == "sit":
+                        client["still"] = max(client["still"], _ms(msg.get("still")))
+                        room.light_out(client)
+                elif t == "sit":
+                    resume = _ms(msg.get("still"))
+                    client["state"] = "sit"
+                    client["still"] = resume
+                    client["sit_started"] = time.time() - resume / 1000
+            except (TypeError, ValueError):
+                continue   # malformed numbers etc.: ignore the message, keep the visitor
     except WebSocketDisconnect:
         pass
     finally:

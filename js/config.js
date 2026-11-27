@@ -27,6 +27,9 @@ export const COPY = {
   counter: (sitting, out) => `${sitting.toLocaleString()} sitting · ${plural(out, "light", "lights")} out today`,
   longestToday: (ms, where) => ms > 0 ? `longest today ${fmt(ms)}${where ? ` · ${where.toLowerCase()}` : ""}` : "",
   hereNow: (n) => n > 0 ? `${plural(n, "light", "lights")} in the room right now` : "the room is empty. be the first light.",
+  offline: (why) => why === "full" ? "the room is full right now · sitting alone, honestly · we'll keep trying"
+    : why === "busy" ? "too many lights from your network · sitting alone, honestly"
+    : "offline · sitting alone, honestly",
   endEyebrow: "your light went out",
   endLine: (ms, n) => n > 1 ? `you were still for ${fmt(ms)}, with ${plural(n - 1, "stranger", "strangers")}.` : `you were still for ${fmt(ms)}.`,
   endStats: (out, pct) => [`${plural(out, "light", "lights")} out today`, `calmer than ${pct}% of today's visitors`],

@@ -33,6 +33,10 @@ export class Hud {
     }
   }
   timer(ms) { const s = fmt(ms); if (s !== this._t) { this._t = s; this.timerEl.textContent = s; } }
-  offline(on) { this.badge.hidden = !on; }
+  // on: false | true (connection lost) | "full" (room at capacity) | "busy" (too many from this network)
+  offline(on) {
+    this.badge.hidden = !on;
+    if (on) this.badge.textContent = COPY.offline(on);
+  }
   fadeOut() { this.el.classList.remove("on", "quiet"); this.timerEl.classList.remove("on"); }
 }

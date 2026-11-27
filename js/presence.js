@@ -43,7 +43,7 @@ export class Presence {
     try { ws = new WebSocket(this.url); } catch { return this._retry(); }
     this.ws = ws;
     ws.onopen = () => {
-      this.online = true; this._backoff = 1000; this.onOffline(false);
+      this.online = true;
       ws.send(JSON.stringify({ t: "hello", tz: this.tz, visitor: visitorId() }));
       // reconnected mid-sit: carry on as the same sit
       if (this.state === "sit") ws.send(JSON.stringify({ t: "sit", still: this.still }));
@@ -51,7 +51,8 @@ export class Presence {
     };
     ws.onmessage = (m) => {
       let msg; try { msg = JSON.parse(m.data); } catch { return; }
-      if (msg.t === "hello") { this.id = msg.id; this.light = msg.light; this._apply(msg.s || {}, true); }
+      if (msg.t === "hello") { this.id = msg.id; this.light = msg.light; this._busy = null; this._backoff = 1000; this.onOffline(false); this._apply(msg.s || {}, true); }
+      else if (msg.t === "busy") this._busy = msg.why;   // room full, or too many from this network
       else if (msg.t === "u") this._apply(msg, false);
     };
     ws.onclose = () => this._drop();
@@ -68,13 +69,17 @@ export class Presence {
   }
   _drop() {
     if (this._pump) clearInterval(this._pump);
-    if (this.online) { this.online = false; this.onOffline(true); }
+    this.online = false;
     this._retry();
   }
   _retry() {
-    this.online = false; this.onOffline(true);
-    setTimeout(() => this._connect(), this._backoff);
-    this._backoff = Math.min(this._backoff * 2, 15000);
+    this.online = false;
+    // offline badge says why: "full" (room at capacity), "busy" (this network), or true (lost connection)
+    this.onOffline(this._busy || true);
+    // a full room: wait longer, and spread retries out so everyone doesn't knock at once
+    const wait = this._busy ? 20000 + Math.random() * 40000 : this._backoff;
+    setTimeout(() => this._connect(), wait);
+    if (!this._busy) this._backoff = Math.min(this._backoff * 2, 15000);
   }
   _send(o) { if (this.online && this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
   setStill(ms) { this.still = ms; }

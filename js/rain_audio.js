@@ -4,6 +4,17 @@
 // and set USE_FILE below. (Suggested source: freesound.org, search "rain window loop".)
 const USE_FILE = false;
 
+// Background music: piano with rain. One track at a time, picked at random,
+// never the same track twice in a row. Fades in and out.
+export const TRACKS = [
+  { file: "./assets/music/calm-piano-with-rain.mp3", title: "calm piano with rain" },
+  { file: "./assets/music/a-rainy-day.mp3", title: "a rainy day" },
+  { file: "./assets/music/the-silent-blue-hour.mp3", title: "the silent blue hour" },
+];
+const MUSIC_LEVEL = 0.55;   // music under everything else
+const RAIN_WITH_MUSIC = 0.07; // the tracks carry their own rain; keep ours as texture only
+const FADE = 4;             // seconds
+
 export class RainAudio {
   constructor() { this.ctx = null; this.started = false; this.muted = localStorage.getItem("qr-muted") === "1"; }
   start() {
@@ -38,9 +49,47 @@ export class RainAudio {
     this.gain = ctx.createGain(); this.gain.gain.value = 0.0;
     src.connect(lp); lp.connect(hp); hp.connect(this.gain); this.gain.connect(this.master);
     src.start();
-    this.gain.gain.linearRampToValueAtTime(0.16, ctx.currentTime + 3);
+    this.gain.gain.linearRampToValueAtTime(TRACKS.length ? RAIN_WITH_MUSIC : 0.16, ctx.currentTime + 3);
     this._plinkTimer = setInterval(() => this._plink(), 900);
+    this._music();
   }
+
+  // ---- music ---------------------------------------------------------------
+  _music() {
+    if (!TRACKS.length) return;
+    this.musicGain = this.ctx.createGain();
+    this.musicGain.gain.value = 0;
+    this.musicGain.connect(this.master);
+    this.el = new Audio();
+    this.el.preload = "auto";
+    this.el.crossOrigin = "anonymous";
+    this.ctx.createMediaElementSource(this.el).connect(this.musicGain);
+    this.el.addEventListener("ended", () => this.nextTrack());
+    this.el.addEventListener("timeupdate", () => {
+      // fade out ahead of the end so tracks never cut
+      const left = this.el.duration - this.el.currentTime;
+      if (left < FADE + 0.2 && !this._fadingOut) {
+        this._fadingOut = true;
+        const g = this.musicGain.gain, t = this.ctx.currentTime;
+        g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + Math.max(0.5, left));
+      }
+    });
+    this.nextTrack();
+  }
+  nextTrack() {
+    if (!this.el) return;
+    let i;
+    do { i = Math.floor(Math.random() * TRACKS.length); } while (TRACKS.length > 1 && i === this.trackIndex);
+    this.trackIndex = i;
+    this._fadingOut = false;
+    const g = this.musicGain.gain, t = this.ctx.currentTime;
+    g.cancelScheduledValues(t); g.setValueAtTime(0, t); g.linearRampToValueAtTime(MUSIC_LEVEL, t + FADE);
+    this.el.src = TRACKS[i].file;
+    this.el.play().catch(() => {});
+    this.onTrack?.(TRACKS[i]);
+  }
+  get track() { return TRACKS[this.trackIndex] || null; }
+
   _file() {
     fetch("./assets/rain.mp3").then(r => r.arrayBuffer()).then(b => this.ctx.decodeAudioData(b)).then(buf => {
       const src = this.ctx.createBufferSource();

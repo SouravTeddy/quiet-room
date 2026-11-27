@@ -86,4 +86,9 @@ if (CONFIG.testing) {
   });
 
   document.getElementById("devMinute").addEventListener("click", () => session.previewLongMinute());
+
+  // current track; click for the next random one
+  const trackBtn = document.getElementById("devTrack");
+  audio.onTrack = (t) => { trackBtn.textContent = `♪ ${t.title}`; };
+  trackBtn.addEventListener("click", () => audio.nextTrack());
 }

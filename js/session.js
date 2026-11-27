@@ -116,8 +116,7 @@ export class Session {
   onRearm(fn) { this._rearm = fn; }
 
   async share() {
-    const { shareCard } = await import("./sharecard.js");
-    const withN = this.lastState?.now ?? 1;
-    await shareCard({ snapshot: this.scene.snapshot(), stillMs: this.stillMs, withN, pct: this.pct });
+    const { openShare } = await import("./sharecard.js");
+    await openShare({ snapshot: this.scene.snapshot(), stillMs: this.stillMs, others: this.others ?? 0, pct: this.pct });
   }
 }

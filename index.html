@@ -59,6 +59,26 @@
   </div>
 </section>
 
+<!-- share -->
+<section id="share" hidden role="dialog" aria-modal="true" aria-label="share your sit">
+  <div id="sharePanel">
+    <button id="shareClose" class="x mono" type="button" aria-label="close">close</button>
+    <p class="eyebrow mono">a postcard from the quiet room</p>
+    <img id="shareImg" alt="your share card" />
+    <div class="shareRow">
+      <button id="shareCopyImg" class="pill serif primary" type="button">copy image</button>
+      <button id="shareX" class="pill serif" type="button">post on x</button>
+      <button id="shareWa" class="pill serif" type="button">whatsapp</button>
+    </div>
+    <div class="shareRow small">
+      <button id="shareCopyText" class="link mono" type="button">copy text</button>
+      <button id="shareDownload" class="link mono" type="button">download png</button>
+      <button id="shareNative" class="link mono" type="button" hidden>more…</button>
+    </div>
+    <p id="shareToast" class="mono" aria-live="polite"></p>
+  </div>
+</section>
+
 <div id="offlineBadge" class="mono" hidden>offline · sitting alone, honestly</div>
 
 <!-- test build only -->

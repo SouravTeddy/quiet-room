@@ -31,7 +31,7 @@ export const COPY = {
   endLine: (ms, n) => n > 1 ? `you were still for ${fmt(ms)}, with ${plural(n - 1, "stranger", "strangers")}.` : `you were still for ${fmt(ms)}.`,
   endStats: (out, pct) => [`${plural(out, "light", "lights")} out today`, `calmer than ${pct}% of today's visitors`],
   shareText: (ms, n, pct) =>
-    `I sat still for ${fmt(ms)} with ${n.toLocaleString()} strangers. My light stayed on. Calmer than ${pct}% of everyone today.`,
+    `I sat still for ${fmt(ms)}${n > 0 ? ` with ${plural(n, "stranger", "strangers")}` : ""} in the quiet room. Calmer than ${pct}% of everyone today.`,
   siteUrl: () => location.origin,
 };
 

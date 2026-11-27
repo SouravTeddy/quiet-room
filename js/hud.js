@@ -11,6 +11,7 @@ export class Hud {
   }
   // one serif line on arrival; it fades so the room can take over
   show(n) {
+    this._n = n;
     this.l1.textContent = n > 1 ? COPY.arrive(n) : COPY.arriveSolo;
     this.el.classList.remove("quiet");
     this.el.classList.add("on");
@@ -24,6 +25,13 @@ export class Hud {
     const lt = COPY.longestToday(state.longestTodayMs ?? 0, state.longestTodayTz);
     if (lt) parts.push(lt);
     this.l2.textContent = parts.join("   ·   ");
+    // the arrival line is still showing and more people have arrived since: say so
+    // (only ever grows, so a stale count from before my own sit registered can't undo it)
+    const now = state.now ?? 0;
+    if (this.el.classList.contains("on") && !this.el.classList.contains("quiet") && now > (this._n || 0)) {
+      this._n = now;
+      this.l1.textContent = COPY.arrive(now);
+    }
     // arrival screen: a live count of who's already sitting
     if (this.enterCount) {
       const n = state.now ?? 0;

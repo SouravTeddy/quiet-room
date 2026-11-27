@@ -26,7 +26,6 @@ from pathlib import Path
 from urllib import request as urlreq
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 import sitlog
@@ -401,24 +400,5 @@ async def stats():
     return room.state_frame()
 
 
-@app.get("/og")
-async def og(d: int = 0, n: int = 0, p: int = 0):
-    # SVG share card for link previews. X/Twitter cards prefer PNG; for that,
-    # render PNG with satori + @resvg/resvg-wasm (library names only, fetch
-    # them yourself) in the Worker flavor, or swap this for a static og.png.
-    mins, secs = divmod(d // 1000, 60)
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630">
-<rect width="1200" height="630" fill="#0b1020"/>
-<circle cx="980" cy="140" r="60" fill="#ffb35c" opacity="0.9"/>
-<circle cx="180" cy="200" r="8" fill="#ffb35c" opacity="0.7"/>
-<circle cx="320" cy="120" r="6" fill="#ffb35c" opacity="0.5"/>
-<circle cx="700" cy="90" r="7" fill="#ffb35c" opacity="0.6"/>
-<text x="72" y="430" font-family="Georgia, serif" font-style="italic" font-size="84" fill="#ffd9a0">{mins}:{secs:02d}</text>
-<text x="74" y="490" font-family="Georgia, serif" font-style="italic" font-size="34" fill="#e8e4da">still, with {n} strangers</text>
-<text x="74" y="545" font-family="Menlo, monospace" font-size="24" fill="#8a94b0">calmer than {p}% of today's visitors</text>
-</svg>"""
-    return PlainTextResponse(svg, media_type="image/svg+xml")
-
-
-# static frontend LAST so /ws, /api, /og win
+# static frontend LAST so /ws and /api win
 app.mount("/", StaticFiles(directory=str(ROOT), html=True), name="static")

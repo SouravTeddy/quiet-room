@@ -1,15 +1,20 @@
-// Presence client. Talks the room protocol to either backend flavor:
-//   FastAPI (server/presence_server.py, local + Railway) or Cloudflare DO (worker/).
-// Protocol
-//   C→S {t:"hello", tz} once
-//   C→S {t:"ping", still: ms, state:"sit"|"out"} every CONFIG.pingEveryMs
-//   C→S {t:"out", still: ms} once when the light goes out
-//   C→S {t:"sit"} to re-enter as a new light
-//   S→C {t:"hello", id, light:{x,y,z}, state:{...}}
-//   S→C {t:"state", now, outToday, lights:[[x,y,z,stillMs]...], longestTodayMs,
-//         longestTodayTz, recordMs, hoursTotal, longMinute:{active, atUtc}}
+// Presence client. Talks the room protocol (v2, compact) to the FastAPI server
+// (server/presence_server.py). The Cloudflare worker/ still speaks v1 and is
+// updated when that path is revived.
+//
+// Client → server
+//   {t:"hello", tz, visitor}          once per connection
+//   {t:"ping", still, state}          every CONFIG.pingEveryMs
+//   {t:"sit", still?}                 enter (or resume after a reconnect)
+//   {t:"out", still}                  the light goes out
+// Server → client
+//   {t:"hello", id, light:{x,y,z}, s:{a:[[id,x,y,z,ageMs]...], ...counts}}   full room, once
+//   {t:"u", a?:[[id,x,y,z,ageMs]...], r?:[id...], ...counts?}               only what changed
+//   counts: n sitting, o lights out today, lt/lp longest today ms/place, rc record ms, lm long minute
+//
 // On disconnect: auto-reconnect with backoff; the local session keeps running
 // and an honest "offline" badge shows. Nothing is faked.
+
 // Anonymous visitor id: random, kept in this browser only, used for "visitors per day".
 function visitorId() {
   try {
@@ -20,12 +25,15 @@ function visitorId() {
 }
 
 export class Presence {
-  constructor(url, tz, onState, onOffline, pingEveryMs = 2000) {
+  // onState(room)               counts changed: {now, outToday, longestTodayMs, longestTodayTz, recordMs, longMinute}
+  // onLights(add, remove, reset) lights changed; add rows are [id, x, y, z, ageMs]
+  constructor(url, tz, onState, onOffline, pingEveryMs = 2000, onLights = () => {}) {
     this.url = url; this.tz = tz;
-    this.onState = onState; this.onOffline = onOffline;
+    this.onState = onState; this.onOffline = onOffline; this.onLights = onLights;
     this.pingEveryMs = pingEveryMs;
     this.id = null; this.light = null;
     this.state = "out"; this.still = 0; // not sitting until the visitor enters
+    this.room = { now: 0, outToday: 0, longestTodayMs: 0, longestTodayTz: "", recordMs: 0, longMinute: { active: false } };
     this.online = false;
     this._backoff = 1000;
     this._connect();
@@ -37,15 +45,26 @@ export class Presence {
     ws.onopen = () => {
       this.online = true; this._backoff = 1000; this.onOffline(false);
       ws.send(JSON.stringify({ t: "hello", tz: this.tz, visitor: visitorId() }));
-      this._pump = setInterval(() => this._send({ t: "ping", still: this.still, state: this.state }), this.pingEveryMs);
+      // reconnected mid-sit: carry on as the same sit
+      if (this.state === "sit") ws.send(JSON.stringify({ t: "sit", still: this.still }));
+      this._pump = setInterval(() => this._send({ t: "ping", still: Math.round(this.still), state: this.state }), this.pingEveryMs);
     };
     ws.onmessage = (m) => {
       let msg; try { msg = JSON.parse(m.data); } catch { return; }
-      if (msg.t === "hello") { this.id = msg.id; this.light = msg.light; if (msg.state) this.onState(msg.state); }
-      else if (msg.t === "state") this.onState(msg);
+      if (msg.t === "hello") { this.id = msg.id; this.light = msg.light; this._apply(msg.s || {}, true); }
+      else if (msg.t === "u") this._apply(msg, false);
     };
     ws.onclose = () => this._drop();
     ws.onerror = () => { try { ws.close(); } catch {} };
+  }
+  _apply(m, reset) {
+    if (reset || m.a || m.r) this.onLights(m.a || [], m.r || [], reset);
+    if ("n" in m) {
+      const r = this.room;
+      r.now = m.n; r.outToday = m.o; r.longestTodayMs = m.lt; r.longestTodayTz = m.lp; r.recordMs = m.rc;
+      r.longMinute = { active: !!m.lm };
+      this.onState(r);
+    }
   }
   _drop() {
     if (this._pump) clearInterval(this._pump);
@@ -59,6 +78,6 @@ export class Presence {
   }
   _send(o) { if (this.online && this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
   setStill(ms) { this.still = ms; }
-  markOut() { this.state = "out"; this._send({ t: "out", still: this.still }); }
-  sitAgain() { this.state = "sit"; this._send({ t: "sit" }); }
+  markOut() { this.state = "out"; this._send({ t: "out", still: Math.round(this.still) }); }
+  sitAgain() { this.state = "sit"; this.still = 0; this._send({ t: "sit" }); }
 }

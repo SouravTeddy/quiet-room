@@ -12,9 +12,9 @@ export const CONFIG = {
   maxLights: 150,         // render cap for stranger lights
   liteMode: "auto",       // "auto" | "on" | "off" — reduced resolution/particles
 
-  // Test build: shows the test bar (sound, stillness detection, long-minute preview).
-  // Turn off for launch, or force with ?test=0 / ?test=1.
-  testing: new URLSearchParams(location.search).get("test") !== "0",
+  // Final build by default. The test bar (sound, stillness detection, long-minute
+  // preview, track) only appears with ?test=1 in the address.
+  testing: new URLSearchParams(location.search).get("test") === "1",
 
   hudLineMs: 9000,        // the serif line fades after this, leaving the room
 };

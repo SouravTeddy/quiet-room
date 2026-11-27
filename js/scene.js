@@ -307,10 +307,11 @@ export class RainScene {
     const base = mine ? 0.95 : 0.38 + Math.random() * 0.14;
     s.scale.setScalar(base);
     this.world.add(s);
-    this.lights.set(key, { sprite: s, phase: Math.random() * Math.PI * 2, speed: 0.25 + Math.random() * 0.35, born: performance.now(), out: false, base, still: 0, mine, y0: y, x0: x });
+    this.lights.set(key, { sprite: s, phase: Math.random() * Math.PI * 2, speed: 0.25 + Math.random() * 0.35, born: performance.now(), out: false, base, stillAt: performance.now(), mine, y0: y, x0: x });
     if (mine) this.myLight = key;
   }
-  setLightStill(key, ms) { const L = this.lights.get(key); if (L) L.still = ms; }
+  // stillness grows by itself from here; the server only tells us once
+  setLightStill(key, ms) { const L = this.lights.get(key); if (L) L.stillAt = performance.now() - ms; }
   removeLight(key, instant = false) {
     const L = this.lights.get(key);
     if (!L) return;
@@ -357,7 +358,7 @@ export class RainScene {
       s.position.y = L.y0 + Math.sin(t * L.speed + L.phase) * 0.05 + (L.fall || 0);
       s.position.x = L.x0 + Math.cos(t * L.speed * 0.6 + L.phase) * 0.04;
       const age = (now - L.born) / 1000;
-      const elder = Math.min(L.still / 600000, 1);
+      const elder = Math.min((now - L.stillAt) / 600000, 1);
       let target = Math.min(age / 2.5, 1) * (0.42 + elder * 0.58);
       if (L.mine) target *= 0.88 + 0.12 * Math.sin(t * 0.9);
       target *= 1 + this.brighten * 0.9;

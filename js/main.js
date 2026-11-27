@@ -27,28 +27,26 @@ const presence = new Presence(
   (state) => {
     hud.tick(state);
     session && session.setServerState(state);
-    syncLights(state);
   },
   (offline) => hud.offline(offline),
-  CONFIG.pingEveryMs
+  CONFIG.pingEveryMs,
+  (add, remove, reset) => onLights(add, remove, reset)
 );
 
-// reconcile server light list with rendered lights
+// lights: the server sends each one once (id, position, age); we age them locally
 const seen = new Set();
-const keyOf = (x, y, z) => `${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
-function syncLights(state) {
-  if (!state.lights) return;
-  // my own light is drawn in the foreground by the scene; skip the server's copy of it
-  const mine = presence.light ? keyOf(presence.light.x, presence.light.y, presence.light.z) : null;
-  const nowKeys = new Set();
-  for (const [x, y, z, still] of state.lights) {
-    const key = keyOf(x, y, z);
-    if (key === mine) continue;
-    nowKeys.add(key);
-    if (!seen.has(key)) { seen.add(key); scene.addLight(key, x, y, z, false); }
-    scene.setLightStill(key, still || 0);
+function onLights(add, remove, reset) {
+  if (reset) {
+    const keep = new Set(add.map((row) => String(row[0])));
+    for (const key of [...seen]) if (!keep.has(key)) { seen.delete(key); scene.removeLight(key, true); }
   }
-  for (const key of [...seen]) if (!nowKeys.has(key)) { seen.delete(key); scene.removeLight(key); }
+  for (const id of remove) { const key = String(id); if (seen.delete(key)) scene.removeLight(key); }
+  for (const [id, x, y, z, ageMs] of add) {
+    const key = String(id);
+    if (id === presence.id) continue;          // my own light is drawn in the foreground by the scene
+    if (!seen.has(key)) { seen.add(key); scene.addLight(key, x, y, z, false); }
+    scene.setLightStill(key, ageMs || 0);
+  }
 }
 
 session = new Session({ scene, audio, hud, presence });

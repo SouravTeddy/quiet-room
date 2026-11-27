@@ -32,7 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent  # project root (serves index.html
 
 LONG_MINUTE_UTC = (15, 30)          # hour, minute UTC; 15:30 UTC = 21:00 IST
 TICK_SECONDS = 2.0
-LIGHT_SAMPLE = 150                  # max lights broadcast per state frame
+LIGHT_SAMPLE = 150                  # lights shown: the longest-sitting people
+COUNTS_EVERY = 2                    # counts go out every 2nd tick (4 s); lights every tick
 
 
 app = FastAPI()
@@ -50,6 +51,10 @@ class Room:
         self.hours_total = 0.0
         self._day = self._today()
         self._task = None
+        self._next_id = 0
+        self.shown = {}             # id -> client: the lights every browser currently has
+        self._tick = 0
+        self._last_counts = None
         self._load()
 
     @staticmethod
@@ -76,17 +81,47 @@ class Room:
         h, m = LONG_MINUTE_UTC
         return now.hour == h and now.minute == m
 
-    def state_frame(self):
-        sitting = [c for c in self.clients.values() if c["state"] == "sit"]
-        sitting.sort(key=lambda c: -c["still"])          # elders first
-        lights = [[round(c["x"], 2), round(c["y"], 2), round(c["z"], 2), int(c["still"])]
-                  for c in sitting[:LIGHT_SAMPLE]]
-        h, m = LONG_MINUTE_UTC
+    # ---- what browsers receive ---------------------------------------------
+    # Protocol (v2, small on purpose; bandwidth is the main running cost):
+    #   hello  {t:"hello", id, light:{x,y,z}, s:{...snapshot}}       once, on connect
+    #   update {t:"u", a:[[id,x,y,z,ageMs]...], r:[id...], ...counts}  every tick, only what changed
+    # A light's position and age are sent once, when it appears; each browser
+    # ages it locally. Counts ride along every COUNTS_EVERY ticks when they change.
+    def _sitting(self):
+        return [c for c in self.clients.values() if c["state"] == "sit"]
+
+    def _top(self):
+        # the longest-sitting people (earliest start first)
+        s = [c for c in self._sitting() if c["sit_started"]]
+        s.sort(key=lambda c: c["sit_started"])
+        return s[:LIGHT_SAMPLE]
+
+    @staticmethod
+    def _row(c, now):
+        return [c["id"], round(c["x"], 2), round(c["y"], 2), round(c["z"], 2), int((now - c["sit_started"]) * 1000)]
+
+    def _counts(self):
         return {
-            "t": "state",
-            "now": len(sitting),
+            "n": len(self._sitting()),
+            "o": self.out_today,
+            "lt": self.longest_today_ms,
+            "lp": self.longest_today_tz,
+            "rc": self.record_ms,
+            "lm": 1 if self._long_minute_active() else 0,
+        }
+
+    def snapshot(self):
+        now = time.time()
+        return {"a": [self._row(c, now) for c in self.shown.values()], **self._counts()}
+
+    def state_frame(self):
+        """Readable full state, for /api/stats only (browsers get the compact protocol)."""
+        h, m = LONG_MINUTE_UTC
+        now = time.time()
+        return {
+            "now": len(self._sitting()),
             "outToday": self.out_today,
-            "lights": lights,
+            "lights": [self._row(c, now) for c in self._top()],
             "longestTodayMs": self.longest_today_ms,
             "longestTodayTz": self.longest_today_tz,
             "recordMs": self.record_ms,
@@ -94,15 +129,36 @@ class Room:
             "longMinute": {"active": self._long_minute_active(), "atUtc": f"{h:02d}:{m:02d}Z"},
         }
 
+    def _update(self):
+        """What changed since last tick, or None."""
+        self._tick += 1
+        now = time.time()
+        top = {c["id"]: c for c in self._top()}
+        add = [self._row(c, now) for i, c in top.items() if i not in self.shown]
+        rm = [i for i in self.shown if i not in top]
+        self.shown = top
+        msg = {}
+        if add: msg["a"] = add
+        if rm: msg["r"] = rm
+        if self._tick % COUNTS_EVERY == 0:
+            counts = self._counts()
+            if counts != self._last_counts:
+                msg.update(counts)
+                self._last_counts = counts
+        if not msg:
+            return None
+        msg["t"] = "u"
+        return msg
+
     async def broadcast_loop(self):
         while True:
             await asyncio.sleep(TICK_SECONDS)
             self._rollover_if_new_day()
-            sitting_now = sum(1 for c in self.clients.values() if c["state"] == "sit")
-            self.hours_total += sitting_now * TICK_SECONDS / 3600.0
-            if not self.clients:
+            self.hours_total += len(self._sitting()) * TICK_SECONDS / 3600.0
+            msg = self._update()
+            if not msg or not self.clients:
                 continue
-            frame = json.dumps(self.state_frame())
+            frame = json.dumps(msg, separators=(",", ":"))
             dead = []
             for ws in list(self.clients):
                 try:
@@ -112,9 +168,13 @@ class Room:
             for ws in dead:
                 self.clients.pop(ws, None)
 
+    def _new_id(self):
+        self._next_id += 1
+        return format(self._next_id, "x")   # short ids keep messages small
+
     def join(self, ws):
         client = {
-            "id": uuid.uuid4().hex[:12],
+            "id": self._new_id(),
             # elliptical field of lights: foreground low, background higher
             "x": (uuid.uuid4().int % 1200 - 600) / 100.0,   # -6..6
             "y": -1.0 + (uuid.uuid4().int % 400) / 100.0,   # -1..3
@@ -162,8 +222,8 @@ async def ws_endpoint(ws: WebSocket):
     await ws.send_text(json.dumps({
         "t": "hello", "id": client["id"],
         "light": {"x": client["x"], "y": client["y"], "z": client["z"]},
-        "state": room.state_frame(),
-    }))
+        "s": room.snapshot(),
+    }, separators=(",", ":")))
     try:
         while True:
             raw = await ws.receive_text()
@@ -184,9 +244,10 @@ async def ws_endpoint(ws: WebSocket):
                     client["still"] = max(client["still"], min(float(msg.get("still", 0) or 0), 24 * 3600e3))
                     room.light_out(client)
             elif t == "sit":
+                resume = max(0.0, min(float(msg.get("still", 0) or 0), 24 * 3600e3))
                 client["state"] = "sit"
-                client["still"] = 0
-                client["sit_started"] = time.time()
+                client["still"] = resume
+                client["sit_started"] = time.time() - resume / 1000
     except WebSocketDisconnect:
         pass
     finally:

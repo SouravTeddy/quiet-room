@@ -54,6 +54,7 @@ export class Presence {
       if (msg.t === "hello") { this.id = msg.id; this.light = msg.light; this._busy = null; this._backoff = 1000; this.onOffline(false); this._apply(msg.s || {}, true); }
       else if (msg.t === "busy") this._busy = msg.why;   // room full, or too many from this network
       else if (msg.t === "u") this._apply(msg, false);
+      else if (msg.t === "you") this.onYou?.(msg);   // the server's verdict on my sit: {ms, during, pct}
     };
     ws.onclose = () => this._drop();
     ws.onerror = () => { try { ws.close(); } catch {} };

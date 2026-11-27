@@ -45,8 +45,8 @@ async function renderCard({ snapshot, stillMs, others, pct }) {
   g.font = `22px ${mono}`;
   const spaced = (t) => t;
   g.letterSpacing = "3px";
-  g.fillText(spaced(`calmer than ${pct}% of today's visitors`), 74, H - 88);
-  g.fillText(spaced(COPY.siteUrl().replace(/^https?:\/\//, "")), 74, H - 54);
+  if (pct != null) g.fillText(spaced(COPY.cardPct(pct)), 74, H - 88);
+  g.fillText(spaced(COPY.siteUrl().replace(/^https?:\/\//, "")), 74, pct != null ? H - 54 : H - 88);
 
   // a small lamp-coloured mark, top-right
   g.letterSpacing = "5px"; g.font = `15px ${mono}`; g.textAlign = "right"; g.fillStyle = "rgba(232,228,218,.6)";

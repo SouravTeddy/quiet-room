@@ -126,3 +126,24 @@ def load_records() -> dict:
     except Exception as e:
         log.warning("couldn't load the record book (starting fresh): %s", e)
     return out
+
+
+def load_today_durations(max_rows: int = 100000) -> list:
+    """Today's sit lengths (ms), for percentiles. Pages through the API (1000 rows a page)."""
+    if not ENABLED:
+        return []
+    midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    since = parse.quote(midnight.isoformat())
+    out, page = [], 1000
+    try:
+        while len(out) < max_rows:
+            url = f"{TABLE}?select=duration_ms&ended_at=gte.{since}&order=ended_at.asc&limit={page}&offset={len(out)}"
+            with _req(url) as r:
+                rows = json.loads(r.read())
+            out.extend(int(x["duration_ms"]) for x in rows)
+            if len(rows) < page:
+                break
+        log.info("loaded %d of today's sits for percentiles", len(out))
+    except Exception as e:
+        log.warning("couldn't load today's sits (percentiles start fresh): %s", e)
+    return out

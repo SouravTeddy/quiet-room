@@ -14,6 +14,7 @@ Deploy:      Railway -> start command: uvicorn presence_server:app --host 0.0.0.
 Protocol: see docs/ARCHITECTURE.md (same as the Cloudflare Worker flavor).
 """
 import asyncio
+import bisect
 import math
 import json
 import os
@@ -48,6 +49,7 @@ IDLE_SECONDS = 30                   # no ping for this long: the connection is a
 TRUST_PROXY = os.environ.get("TRUST_PROXY") == "1"   # set on Railway: real IP comes from the proxy header
 RESUME_SECONDS = int(os.environ.get("RESUME_SECONDS", "45"))                # a dropped connection may come back and continue its sit
 REPORT_SLACK_MS = 3000              # browser's own count may lag the server by a ping or two
+PCT_MIN_SITS = 10                   # fewer sits than this today: no percentile (it would mean nothing)
 
 
 app = FastAPI()
@@ -70,6 +72,7 @@ class Room:
         self._tick = 0
         self._last_counts = None
         self.pending = {}                  # visitor -> (client, deadline): dropped mid-sit, may resume
+        self.today_ms = []                 # today's sit lengths (sorted)
         self.per_ip = Counter()            # ip -> open connections
         self.recent = defaultdict(deque)   # ip -> times of recent new connections
         self._load()
@@ -85,6 +88,8 @@ class Room:
         self.longest_today_ms = rec.get("longest_today_ms", 0)
         self.longest_today_tz = rec.get("longest_today_tz", "")
         self.out_today = rec.get("out_today", 0)
+        # today's sit lengths, sorted, for honest percentiles
+        self.today_ms = sorted(sitlog.load_today_durations())
 
     def _rollover_if_new_day(self):
         if self._today() != self._day:
@@ -92,6 +97,7 @@ class Room:
             self.out_today = 0
             self.longest_today_ms = 0
             self.longest_today_tz = ""
+            self.today_ms = []
 
     def _long_minute_active(self):
         now = datetime.now(timezone.utc)
@@ -260,6 +266,7 @@ class Room:
         held = self.pending.pop(client["visitor"], None) if client["visitor"] else None
         if held:
             client["sit_started"] = held[0]["sit_started"]
+            client["out_at_start"] = held[0].get("out_at_start", self.out_today)
             return True
         return False
 
@@ -274,6 +281,13 @@ class Room:
         server_ms = max(0.0, min(((ended or time.time()) - c["sit_started"]) * 1000, 24 * 3600e3))
         reported = c["still"]
         c["still"] = min(server_ms, reported + REPORT_SLACK_MS) if reported > 0 else server_ms
+        # what the visitor is told: lights that went out during their sit, and
+        # how their sit compares with today's real sits (None if too few to say)
+        c["during"] = max(0, self.out_today - c.get("out_at_start", self.out_today))
+        n = len(self.today_ms)
+        c["pct"] = round(100 * bisect.bisect_left(self.today_ms, c["still"]) / n) if n >= PCT_MIN_SITS else None
+        if c["still"] >= sitlog.MIN_SIT_MS:
+            bisect.insort(self.today_ms, int(c["still"]))
         self.out_today += 1
         self._record(c["still"], c["tz"])
         place = (c["tz"] or "").split("/")[-1].replace("_", " ").lower()
@@ -360,10 +374,12 @@ async def ws_endpoint(ws: WebSocket):
                     client["still"] = _ms(msg.get("still"))
                     if client["state"] == "sit" and msg.get("state") == "out":
                         room.light_out(client)
+                        await ws.send_text(json.dumps({"t": "you", "ms": int(client["still"]), "during": client["during"], "pct": client["pct"]}))
                 elif t == "out":
                     if client["state"] == "sit":
                         client["still"] = max(client["still"], _ms(msg.get("still")))
                         room.light_out(client)
+                        await ws.send_text(json.dumps({"t": "you", "ms": int(client["still"]), "during": client["during"], "pct": client["pct"]}))
                 elif t == "sit":
                     client["state"] = "sit"
                     client["still"] = 0
@@ -371,6 +387,7 @@ async def ws_endpoint(ws: WebSocket):
                     # what the browser claims about its past is not trusted
                     if not (_ms(msg.get("still")) > 0 and room.resume(client)):
                         client["sit_started"] = time.time()
+                        client["out_at_start"] = room.out_today
             except (TypeError, ValueError):
                 continue   # malformed numbers etc.: ignore the message, keep the visitor
     except WebSocketDisconnect:

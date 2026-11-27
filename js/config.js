@@ -39,9 +39,14 @@ export const COPY = {
     : "offline · sitting alone, honestly",
   endEyebrow: "your light went out",
   endLine: (ms, n) => n > 1 ? `you were still for ${fmt(ms)}, with ${plural(n - 1, "stranger", "strangers")}.` : `you were still for ${fmt(ms)}.`,
-  endStats: (out, pct) => [`${plural(out, "light", "lights")} out today`, `calmer than ${pct}% of today's visitors`],
+  // from the server's count (null when offline: then we say nothing rather than guess)
+  endStats: (during, pct) => [
+    during == null ? null : during === 0 ? "no other light went out while you sat" : `${plural(during, "light", "lights")} went out while you sat`,
+    pct == null ? null : `stiller than ${pct}% of today's sits`,
+  ].filter(Boolean),
+  cardPct: (pct) => `stiller than ${pct}% of today's sits`,
   shareText: (ms, n, pct) =>
-    `I sat still for ${fmt(ms)}${n > 0 ? ` with ${plural(n, "stranger", "strangers")}` : ""} in the quiet room. Calmer than ${pct}% of everyone today.`,
+    `I sat still for ${fmt(ms)}${n > 0 ? ` with ${plural(n, "stranger", "strangers")}` : ""} in the quiet room.${pct != null ? ` Stiller than ${pct}% of today's sits.` : ""}`,
   siteUrl: () => location.origin,
 };
 

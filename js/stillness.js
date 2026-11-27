@@ -1,6 +1,7 @@
 // Stillness detection. Any qualifying input ends the sit. That IS the rule.
 // Grace period at start so the entry tap/click and settling don't count.
-const EVENTS = ["mousemove", "pointermove", "touchmove", "wheel", "keydown"];
+// Touching counts too: a tap or click ends the sit, not just movement.
+const EVENTS = ["mousemove", "pointermove", "pointerdown", "mousedown", "touchstart", "touchmove", "wheel", "keydown"];
 
 export class Stillness {
   constructor(graceMs, onOut) {
@@ -17,6 +18,7 @@ export class Stillness {
     this.disarm();
     this.over = false;
     this.armed = false;
+    this._origin = null;
     clearTimeout(this._g);
     this._g = setTimeout(() => { if (!this.over) this.armed = true; }, this.graceMs);
     for (const ev of EVENTS) window.addEventListener(ev, this._handler, { passive: true });
@@ -31,14 +33,13 @@ export class Stillness {
   _input(e) {
     if (!this.armed || this.over || !this.enabled) return;
     if (e && this.ignore(e)) return;
-    // Ignore sub-pixel mouse jitter (some mice emit tiny moves).
-    if (e && e.type === "mousemove") {
-      const now = performance.now();
-      if (this._lastMove && now - this._lastMove.t < 90) {
-        const dx = e.clientX - this._lastMove.x, dy = e.clientY - this._lastMove.y;
-        if (dx * dx + dy * dy < 9) { this._lastMove = { x: e.clientX, y: e.clientY, t: now }; return; }
-      }
-      this._lastMove = { x: e.clientX, y: e.clientY, t: now };
+    // Mouse jitter: some mice report tiny movements on their own. The first
+    // pointer report only sets where the hand rests; after that, the sit ends
+    // once the pointer has drifted more than 4 px from there (slow creeping adds up).
+    if (e && (e.type === "mousemove" || e.type === "pointermove") && e.pointerType !== "touch") {
+      if (!this._origin) { this._origin = { x: e.clientX, y: e.clientY }; return; }
+      const dx = e.clientX - this._origin.x, dy = e.clientY - this._origin.y;
+      if (dx * dx + dy * dy < 16) return;
     }
     this.over = true;
     this.disarm();

@@ -2,12 +2,8 @@
 // Owns the timer, milestones, the long minute, percentile, and the end screen.
 import { CONFIG, COPY, fmt } from "./config.js";
 
-// Percentile from a stillness-duration model (median sit ~75s).
-// Swap for real distribution data later: the server can send quantiles in state.
-export function percentile(ms) {
-  const p = 100 * (1 - Math.exp(-ms / 75000));
-  return Math.max(1, Math.min(99, Math.round(p)));
-}
+// The end card's numbers come from the server (it timed the sit, counted the
+// lights that went out meanwhile, and ranks it against today's real sits).
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
@@ -33,6 +29,7 @@ export class Session {
     this.endEl = document.getElementById("end");
     document.getElementById("againBtn").onclick = () => this.sitAgain();
     document.getElementById("shareBtn").onclick = () => this.share();
+    this.presence.onYou = (r) => { this.result = r; };
   }
 
   setServerState(s) { this.lastState = s; }
@@ -47,8 +44,18 @@ export class Session {
     return smooth(0, 8, s) * (1 - smooth(50, 60, s));
   }
 
+  // phones: keep the screen awake while sitting (a locked screen would end the sit)
+  async _wake(on) {
+    try {
+      if (on && "wakeLock" in navigator && document.visibilityState === "visible") {
+        this._lock = await navigator.wakeLock.request("screen");
+      } else if (!on && this._lock) { await this._lock.release(); this._lock = null; }
+    } catch { /* not supported or refused: the sit still works, the screen may just dim */ }
+  }
+
   enter() {
     this.audio.start();
+    this._wake(true);
     this.state = "sitting";
     document.body.classList.add("sitting");
     this.startedAt = performance.now();
@@ -79,26 +86,28 @@ export class Session {
     if (this.state !== "sitting") return;
     this.state = "out";
     document.body.classList.remove("sitting");
+    this._wake(false);
     const still = performance.now() - this.startedAt;
     this.presence.markOut();
     this.scene.myLightOut();
     this.audio.chime();
     this.hud.fadeOut();
     this.stillMs = still;
+    this.result = null;   // filled in by the server's reply, usually within ~100 ms
     this.others = Math.max(0, (this.lastState?.now ?? 1) - 1); // strangers sitting with you
-    this.pct = percentile(still);
     this._raf = requestAnimationFrame(() => this._idleLoop()); // keep the room alive
     setTimeout(() => this._summary(), 1600); // let the light fall first
   }
 
   _summary() {
     if (this.state !== "out") return;
-    const out = this.lastState?.outToday ?? 0;
+    const r = this.result;
+    this.pct = r ? r.pct : null;
         document.getElementById("endEyebrow").textContent = COPY.endEyebrow;
     document.getElementById("endTime").textContent = fmt(this.stillMs);
     document.getElementById("endLine").textContent = COPY.endLine(this.stillMs, this.others + 1);
     const stats = document.getElementById("endStats");
-    stats.replaceChildren(...COPY.endStats(out, this.pct).map((t) => { const d = document.createElement("div"); d.textContent = t; return d; }));
+    stats.replaceChildren(...COPY.endStats(r ? r.during : null, this.pct).map((t) => { const d = document.createElement("div"); d.textContent = t; return d; }));
     this.endEl.hidden = false;
   }
 

@@ -50,6 +50,7 @@ export class Session {
   enter() {
     this.audio.start();
     this.state = "sitting";
+    document.body.classList.add("sitting");
     this.startedAt = performance.now();
     this._milestonesFired.clear();
     this.scene.setRainSoft(0);
@@ -77,6 +78,7 @@ export class Session {
   out() {
     if (this.state !== "sitting") return;
     this.state = "out";
+    document.body.classList.remove("sitting");
     const still = performance.now() - this.startedAt;
     this.presence.markOut();
     this.scene.myLightOut();

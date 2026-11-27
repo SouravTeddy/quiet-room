@@ -52,6 +52,16 @@ function onLights(add, remove, reset) {
 session = new Session({ scene, audio, hud, presence });
 session.onRearm(() => stillness.arm());
 
+// ---- credit -----------------------------------------------------------------
+{
+  const c = CONFIG.credit || {};
+  document.getElementById("creditName").textContent = `by ${(c.name || "").toLowerCase()}`;
+  for (const [id, url] of [["creditX", c.x], ["creditIn", c.linkedin]]) {
+    const a = document.getElementById(id);
+    if (url && /^https:\/\//.test(url)) { a.href = url; a.hidden = false; }
+  }
+}
+
 const enterEl = document.getElementById("enter");
 document.getElementById("enterBtn").addEventListener("click", () => {
   enterEl.classList.add("gone");

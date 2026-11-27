@@ -16,6 +16,13 @@ export const CONFIG = {
   // preview, track) only appears with ?test=1 in the address.
   testing: new URLSearchParams(location.search).get("test") === "1",
 
+  // Credit in the bottom-right corner (arrival screen and end card only).
+  credit: {
+    name: "Sourav",
+    x: "https://x.com/Sourav_Teddy",
+    linkedin: "https://www.linkedin.com/in/sourav-biswas93/",
+  },
+
   hudLineMs: 9000,        // the serif line fades after this, leaving the room
 };
 

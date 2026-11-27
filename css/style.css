@@ -153,6 +153,19 @@ button { font: inherit; color: inherit; }
 }
 #offlineBadge[hidden] { display: none; }
 
+/* ---------- credit ---------- */
+#credit {
+  position: fixed; right: max(22px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom)); z-index: 5;
+  display: flex; align-items: center; gap: 12px; font-size: 10px; color: rgba(138, 148, 176, .75);
+  opacity: 1; transition: opacity 1.4s var(--ease);
+}
+#credit a { display: inline-flex; color: inherit; padding: 4px; margin: -4px; border-radius: 6px; transition: color .4s var(--ease); }
+#credit a[hidden] { display: none; }
+#credit a:hover, #credit a:focus-visible { color: var(--lamp); outline: none; }
+#credit svg { width: 13px; height: 13px; fill: currentColor; }
+body.sitting #credit { opacity: 0; pointer-events: none; }
+@media (max-width: 560px) { #credit { right: 50%; transform: translateX(50%); bottom: max(12px, env(safe-area-inset-bottom)); } .footnote { bottom: 44px; } }
+
 /* ---------- test build bar ---------- */
 #devbar {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 6;

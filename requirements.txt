@@ -1,1 +1,5 @@
--r server/requirements.txt
+# Room server dependencies (Railway installs this file before copying the code,
+# so the real list lives here at the repo root).
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+websockets==17.4

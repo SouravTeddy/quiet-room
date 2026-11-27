@@ -57,8 +57,8 @@ PCT_MIN_SITS = 10                   # fewer sits than this today: no percentile 
 # percentiles. They switch themselves off at HOUSE_UNTIL (UTC). HOUSE_LIGHTS=0 turns
 # them off immediately.
 HOUSE_LIGHTS = int(os.environ.get("HOUSE_LIGHTS", "10"))          # 0 = off; otherwise the room size wanders
-HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "10"))                # between HOUSE_MIN and HOUSE_MAX ambient sitters
-HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "32"))
+HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "100"))                # between HOUSE_MIN and HOUSE_MAX ambient sitters
+HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "320"))
 HOUSE_RETARGET_S = tuple(float(x) for x in os.environ.get("HOUSE_RETARGET_S", "180,720").split(","))     # every 3-12 min the room settles toward a new size
 HOUSE_UNTIL = datetime.fromisoformat(os.environ.get("HOUSE_UNTIL", "2026-12-04T06:00:00+00:00"))
 HOUSE_MEAN_STAY_S = float(os.environ.get("HOUSE_MEAN_STAY_S", "420"))   # ~7 min average sit
@@ -171,10 +171,14 @@ class Room:
             self.house.pop(random.randrange(len(self.house)))
 
     def _top(self):
-        # the longest-sitting people (earliest start first)
-        s = [c for c in self._sitting() if c["sit_started"]]
-        s.sort(key=lambda c: c["sit_started"])
-        return s[:LIGHT_SAMPLE]
+        # who gets one of the LIGHT_SAMPLE lights every browser draws:
+        # real people first (longest-sitting first), house lights fill the rest
+        real = [c for c in self.clients.values() if c["state"] == "sit" and c["sit_started"]]
+        real.sort(key=lambda c: c["sit_started"])
+        if len(real) >= LIGHT_SAMPLE:
+            return real[:LIGHT_SAMPLE]
+        house = sorted(self.house, key=lambda c: c["sit_started"])
+        return real + house[:LIGHT_SAMPLE - len(real)]
 
     @staticmethod
     def _row(c, now):

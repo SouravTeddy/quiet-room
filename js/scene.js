@@ -19,7 +19,7 @@ THREE.ColorManagement.enabled = false;
 
 const NIGHT = 0x0b1020;
 
-function softDot(size = 64, hardness = 0) {
+export function softDot(size = 64, hardness = 0) {
   const c = document.createElement("canvas"); c.width = c.height = size;
   const g = c.getContext("2d");
   const grad = g.createRadialGradient(size / 2, size / 2, size * 0.02 + hardness * size * 0.2, size / 2, size / 2, size / 2);
@@ -32,7 +32,7 @@ function softDot(size = 64, hardness = 0) {
   return t;
 }
 
-function liteAuto() {
+export function liteAuto() {
   if (CONFIG.liteMode === "on") return true;
   if (CONFIG.liteMode === "off") return false;
   const coarse = matchMedia("(pointer: coarse)").matches;
@@ -40,12 +40,12 @@ function liteAuto() {
   return coarse || lowMem;
 }
 
-const FS_VERT = /* glsl */`
+export const FS_VERT = /* glsl */`
 varying vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 // 4x4-ish box downsample (kills aliasing from the fine window grid before blurring).
-const DOWN_FRAG = /* glsl */`
+export const DOWN_FRAG = /* glsl */`
 uniform sampler2D tex; uniform vec2 texel; varying vec2 vUv;
 void main() {
   vec3 c = vec3(0.0);
@@ -55,7 +55,7 @@ void main() {
 }`;
 
 // Linear-sampled 9-tap gaussian.
-const BLUR_FRAG = /* glsl */`
+export const BLUR_FRAG = /* glsl */`
 uniform sampler2D tex; uniform vec2 dir; varying vec2 vUv;
 void main() {
   vec3 c = texture2D(tex, vUv).rgb * 0.2270270270;
@@ -193,12 +193,9 @@ void main() {
 }`;
 
 export class RainScene {
-  constructor(canvas) {
+  constructor(renderer) {
     this.lite = liteAuto();
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
-    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.lite ? 1.25 : 2));
-    this.renderer.autoClear = true;
+    this.renderer = renderer;
 
     this.world = new THREE.Scene();
     this.world.background = new THREE.Color(NIGHT);
@@ -213,8 +210,7 @@ export class RainScene {
 
     this._buildWorld();
     this._buildPost();
-    this._resize();
-    addEventListener("resize", () => this._resize());
+    this.resize();
   }
 
   _buildWorld() {
@@ -317,9 +313,8 @@ export class RainScene {
     if (instant) { this.world.remove(L.sprite); L.sprite.material.dispose(); this.lights.delete(key); }
     else L.out = true;
   }
-  addMyLight() {
+  addMyLight(x, y) {
     if (this.myLight && this.lights.has(this.myLight)) this.removeLight(this.myLight, true);
-    const x = (Math.random() - 0.5) * 2.6, y = -0.35 + Math.random() * 0.6;
     this.addLight("me", x, y, 3.1, true);
   }
   myLightOut() { if (this.myLight) this.removeLight(this.myLight); this.myLight = null; }
@@ -407,9 +402,8 @@ export class RainScene {
 
   snapshot() { this.tick(); return this.renderer.domElement; }
 
-  _resize() {
+  resize() {
     const w = innerWidth, h = innerHeight;
-    this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
     const W = Math.round(w * pr), H = Math.round(h * pr);
     this.camera.aspect = w / h;

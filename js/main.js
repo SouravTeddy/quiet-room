@@ -1,7 +1,7 @@
 // Bootstrap. Wires scene + stillness + presence + session.
 // Entry: one tap (also unlocks audio). After that, any input ends the sit.
 import { CONFIG } from "./config.js";
-import { RainScene } from "./scene.js";
+import { Stage, ROOMS } from "./stage.js";
 import { Stillness } from "./stillness.js";
 import { Presence } from "./presence.js";
 import { RainAudio } from "./rain_audio.js";
@@ -9,8 +9,9 @@ import { Hud } from "./hud.js";
 import { Session } from "./session.js";
 
 const canvas = document.getElementById("scene");
-const scene = new RainScene(canvas);
-const audio = new RainAudio();
+const savedRoom = localStorage.getItem("qr-room");
+const scene = new Stage(canvas, ROOMS[savedRoom] ? savedRoom : "rain");
+const audio = new RainAudio(scene.name);
 const hud = new Hud();
 
 // render behind the entry screen so the room is already alive on arrival;
@@ -53,6 +54,17 @@ function syncLights(state) {
 
 session = new Session({ scene, audio, hud, presence });
 session.onRearm(() => stillness.arm());
+
+// ---- choosing a room (before sitting, and on the end card) ----------------
+const roomBtns = [...document.querySelectorAll(".room")];
+const paintRooms = () => roomBtns.forEach((b) => b.setAttribute("aria-checked", String(b.dataset.room === scene.name)));
+roomBtns.forEach((b) => b.addEventListener("click", () => {
+  scene.setRoom(b.dataset.room);
+  audio.setRoom(b.dataset.room);
+  localStorage.setItem("qr-room", b.dataset.room);
+  paintRooms();
+}));
+paintRooms();
 
 const enterEl = document.getElementById("enter");
 document.getElementById("enterBtn").addEventListener("click", () => {

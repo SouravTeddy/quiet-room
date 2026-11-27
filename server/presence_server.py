@@ -46,6 +46,8 @@ MAX_MSG_BYTES = 512                 # real messages are < 120 bytes
 MAX_MSGS_PER_10S = 40               # a real browser sends ~5
 IDLE_SECONDS = 30                   # no ping for this long: the connection is a ghost
 TRUST_PROXY = os.environ.get("TRUST_PROXY") == "1"   # set on Railway: real IP comes from the proxy header
+RESUME_SECONDS = int(os.environ.get("RESUME_SECONDS", "45"))                # a dropped connection may come back and continue its sit
+REPORT_SLACK_MS = 3000              # browser's own count may lag the server by a ping or two
 
 
 app = FastAPI()
@@ -67,6 +69,7 @@ class Room:
         self.shown = {}             # id -> client: the lights every browser currently has
         self._tick = 0
         self._last_counts = None
+        self.pending = {}                  # visitor -> (client, deadline): dropped mid-sit, may resume
         self.per_ip = Counter()            # ip -> open connections
         self.recent = defaultdict(deque)   # ip -> times of recent new connections
         self._load()
@@ -169,6 +172,7 @@ class Room:
             await asyncio.sleep(TICK_SECONDS)
             self._rollover_if_new_day()
             self.hours_total += len(self._sitting()) * TICK_SECONDS / 3600.0
+            self.settle_pending()
             # forget connection-rate history older than a minute
             if self._tick % 30 == 0:
                 old = time.time() - 60
@@ -237,15 +241,43 @@ class Room:
         if self.per_ip[c["ip"]] <= 0:
             del self.per_ip[c["ip"]]
         if count_as_out and c["state"] == "sit":
-            self.light_out(c)
+            if c["visitor"] and sitlog.UUID_RE.match(c["visitor"]):
+                # connection dropped mid-sit: hold the sit briefly in case it comes back
+                self.pending[c["visitor"]] = (c, time.time() + RESUME_SECONDS)
+            else:
+                self.light_out(c, ended=c["last_seen"])
 
-    def light_out(self, c):
-        """A sit ended (the visitor moved, or left). Count it, log it, check records."""
+    def settle_pending(self, force=False):
+        """Sits whose connection never came back: they ended when we last heard from them."""
+        now = time.time()
+        for v, (c, deadline) in list(self.pending.items()):
+            if force or now > deadline:
+                del self.pending[v]
+                self.light_out(c, ended=c["last_seen"])
+
+    def resume(self, client):
+        """Same visitor reconnecting mid-sit: continue from the SERVER's start time."""
+        held = self.pending.pop(client["visitor"], None) if client["visitor"] else None
+        if held:
+            client["sit_started"] = held[0]["sit_started"]
+            return True
+        return False
+
+    def light_out(self, c, ended=None):
+        """A sit ended (the visitor moved, or left). Count it, log it, check records.
+
+        The length comes from the server's clock. A browser can report LESS time
+        (it moved earlier than we noticed) but never more."""
         c["state"] = "out"
+        if not c["sit_started"]:
+            return
+        server_ms = max(0.0, min(((ended or time.time()) - c["sit_started"]) * 1000, 24 * 3600e3))
+        reported = c["still"]
+        c["still"] = min(server_ms, reported + REPORT_SLACK_MS) if reported > 0 else server_ms
         self.out_today += 1
         self._record(c["still"], c["tz"])
         place = (c["tz"] or "").split("/")[-1].replace("_", " ").lower()
-        sitlog.record(c["sit_started"] or (time.time() - c["still"] / 1000), c["still"], place, c["visitor"])
+        sitlog.record(c["sit_started"], c["still"], place, c["visitor"])
 
     def _record(self, still_ms, tz):
         if still_ms > self.longest_today_ms:
@@ -324,17 +356,21 @@ async def ws_endpoint(ws: WebSocket):
                     client["tz"] = str(msg.get("tz", ""))[:64]
                     client["visitor"] = str(msg.get("visitor", ""))[:36].lower()
                 elif t == "ping":
+                    # only "sit" can start a sit; a ping can only notice that one ended
                     client["still"] = _ms(msg.get("still"))
-                    client["state"] = "sit" if msg.get("state") == "sit" else "out"
+                    if client["state"] == "sit" and msg.get("state") == "out":
+                        room.light_out(client)
                 elif t == "out":
                     if client["state"] == "sit":
                         client["still"] = max(client["still"], _ms(msg.get("still")))
                         room.light_out(client)
                 elif t == "sit":
-                    resume = _ms(msg.get("still"))
                     client["state"] = "sit"
-                    client["still"] = resume
-                    client["sit_started"] = time.time() - resume / 1000
+                    client["still"] = 0
+                    # a reconnect continues its sit only if the server was holding it;
+                    # what the browser claims about its past is not trusted
+                    if not (_ms(msg.get("still")) > 0 and room.resume(client)):
+                        client["sit_started"] = time.time()
             except (TypeError, ValueError):
                 continue   # malformed numbers etc.: ignore the message, keep the visitor
     except WebSocketDisconnect:

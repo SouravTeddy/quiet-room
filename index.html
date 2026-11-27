@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>the quiet room</title>
+<meta name="description" content="A room full of strangers doing nothing, together. One rule: don't touch anything." />
+<meta property="og:title" content="the quiet room" />
+<meta property="og:description" content="I sat still with strangers on the internet. My light stayed on." />
+<meta property="og:image" content="/og.png" />
+<link rel="stylesheet" href="./css/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="vignette"></div>
+
+<div id="hud" aria-live="polite">
+  <div id="line1" class="serif"></div>
+  <div id="line2" class="mono"></div>
+</div>
+
+<div id="enter">
+  <button id="enterBtn" class="serif">enter the quiet</button>
+  <div id="enterNote" class="mono">sound on, if you like</div>
+</div>
+
+<div id="end" hidden>
+  <div id="endCard">
+    <div id="endTime" class="serif"></div>
+    <div id="endLine" class="serif small"></div>
+    <div id="endStats" class="mono"></div>
+    <div class="row">
+      <button id="againBtn" class="serif">sit again</button>
+      <button id="shareBtn" class="serif">share</button>
+    </div>
+  </div>
+</div>
+
+<div id="offlineBadge" class="mono" hidden>offline — sitting alone, honestly</div>
+
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>

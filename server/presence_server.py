@@ -14,6 +14,7 @@ Deploy:      Railway -> start command: uvicorn presence_server:app --host 0.0.0.
 Protocol: see docs/ARCHITECTURE.md (same as the Cloudflare Worker flavor).
 """
 import asyncio
+import random
 import bisect
 import math
 import json
@@ -50,6 +51,18 @@ RESUME_SECONDS = int(os.environ.get("RESUME_SECONDS", "45"))                # a 
 REPORT_SLACK_MS = 3000              # browser's own count may lag the server by a ping or two
 PCT_MIN_SITS = 10                   # fewer sits than this today: no percentile (it would mean nothing)
 
+# ---- house lights: launch week only --------------------------------------------
+# A few ambient sitters so early visitors don't walk into an empty room. They come
+# and go like people, but are never logged, never in records, lights-out counts or
+# percentiles. They switch themselves off at HOUSE_UNTIL (UTC). HOUSE_LIGHTS=0 turns
+# them off immediately.
+HOUSE_LIGHTS = int(os.environ.get("HOUSE_LIGHTS", "10"))          # 0 = off; otherwise the room size wanders
+HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "10"))                # between HOUSE_MIN and HOUSE_MAX ambient sitters
+HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "32"))
+HOUSE_RETARGET_S = tuple(float(x) for x in os.environ.get("HOUSE_RETARGET_S", "180,720").split(","))     # every 3-12 min the room settles toward a new size
+HOUSE_UNTIL = datetime.fromisoformat(os.environ.get("HOUSE_UNTIL", "2026-12-04T06:00:00+00:00"))
+HOUSE_MEAN_STAY_S = float(os.environ.get("HOUSE_MEAN_STAY_S", "420"))   # ~7 min average sit
+
 
 app = FastAPI()
 
@@ -72,6 +85,10 @@ class Room:
         self._last_counts = None
         self.pending = {}                  # visitor -> (client, deadline): dropped mid-sit, may resume
         self.today_ms = []                 # today's sit lengths (sorted)
+        self.house = []                    # launch-week ambient sitters (no socket)
+        self._house_n = 0
+        self._house_target = 0
+        self._house_retarget_at = 0.0
         self.per_ip = Counter()            # ip -> open connections
         self.recent = defaultdict(deque)   # ip -> times of recent new connections
         self._load()
@@ -110,7 +127,48 @@ class Room:
     # A light's position and age are sent once, when it appears; each browser
     # ages it locally. Counts ride along every COUNTS_EVERY ticks when they change.
     def _sitting(self):
-        return [c for c in self.clients.values() if c["state"] == "sit"]
+        return [c for c in self.clients.values() if c["state"] == "sit"] + self.house
+
+    # ---- house lights ----------------------------------------------------------
+    def _house_light(self, age_s):
+        self._house_n += 1
+        r = random.random
+        return {
+            "id": f"h{self._house_n}",          # 'h' never appears in real (hex) ids
+            "x": r() * 12 - 6, "y": -1 + r() * 4, "z": -4 + r() * 6,
+            "state": "sit", "house": True,
+            "sit_started": time.time() - age_s,
+            "leaves_at": time.time() + random.expovariate(1 / HOUSE_MEAN_STAY_S),
+        }
+
+    def _house_tick(self):
+        now = time.time()
+        active = HOUSE_LIGHTS > 0 and datetime.now(timezone.utc) < HOUSE_UNTIL
+        if not active:
+            # wind down gently: one leaves every tick until none are left
+            if self.house:
+                self.house.pop(random.randrange(len(self.house)))
+            return
+        # every few minutes the room drifts toward a new size (10, 20, 25, 31...)
+        if now >= self._house_retarget_at:
+            self._house_target = random.randint(HOUSE_MIN, max(HOUSE_MIN, HOUSE_MAX))
+            self._house_retarget_at = now + random.uniform(*HOUSE_RETARGET_S)
+        target = self._house_target
+        if not self.house:
+            # first fill: a believable mix, a few long sitters, most recent
+            self.house = [self._house_light(random.choice([random.uniform(20, 240), random.uniform(240, 1500), random.uniform(1500, 3000)]))
+                          for _ in range(target)]
+            return
+        # people leave when their time is up...
+        self.house = [h for h in self.house if h["leaves_at"] > now]
+        gap = target - len(self.house)
+        if gap > 0:
+            # ...and arrive in small waves toward the target (faster when far below it)
+            for _ in range(sum(1 for _ in range(gap) if random.random() < 0.18) or (1 if random.random() < 0.5 else 0)):
+                self.house.append(self._house_light(0))
+        elif gap < 0 and random.random() < 0.25:
+            # above target: someone drifts off a little early
+            self.house.pop(random.randrange(len(self.house)))
 
     def _top(self):
         # the longest-sitting people (earliest start first)
@@ -178,6 +236,7 @@ class Room:
             self._rollover_if_new_day()
             self.hours_total += len(self._sitting()) * TICK_SECONDS / 3600.0
             self.settle_pending()
+            self._house_tick()
             # forget connection-rate history older than a minute
             if self._tick % 30 == 0:
                 old = time.time() - 60

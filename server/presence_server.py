@@ -62,6 +62,7 @@ HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "320"))
 HOUSE_RETARGET_S = tuple(float(x) for x in os.environ.get("HOUSE_RETARGET_S", "180,720").split(","))     # every 3-12 min the room settles toward a new size
 HOUSE_UNTIL = datetime.fromisoformat(os.environ.get("HOUSE_UNTIL", "2026-12-04T06:00:00+00:00"))
 HOUSE_MEAN_STAY_S = float(os.environ.get("HOUSE_MEAN_STAY_S", "420"))   # ~7 min average sit
+HOUSE_START = datetime.fromisoformat(os.environ.get("HOUSE_START", "2026-11-27T09:40:00+00:00"))  # when the crowd went live
 
 
 app = FastAPI()
@@ -86,6 +87,7 @@ class Room:
         self.pending = {}                  # visitor -> (client, deadline): dropped mid-sit, may resume
         self.today_ms = []                 # today's sit lengths (sorted)
         self.house = []                    # launch-week ambient sitters (no socket)
+        self.house_out = self._house_out_estimate()   # house lights gone out today (display only)
         self._house_n = 0
         self._house_target = 0
         self._house_retarget_at = 0.0
@@ -111,6 +113,7 @@ class Room:
         if self._today() != self._day:
             self._day = self._today()
             self.out_today = 0
+            self.house_out = 0
             self.longest_today_ms = 0
             self.longest_today_tz = ""
             self.today_ms = []
@@ -130,6 +133,23 @@ class Room:
         return [c for c in self.clients.values() if c["state"] == "sit"] + self.house
 
     # ---- house lights ----------------------------------------------------------
+    @staticmethod
+    def _house_out_estimate():
+        """House departures so far today (since midnight UTC, or since the crowd went
+        live if that was today), so the count doesn't drop when the server restarts."""
+        now = datetime.now(timezone.utc)
+        if HOUSE_LIGHTS <= 0 or now >= HOUSE_UNTIL or now < HOUSE_START:
+            return 0
+        start = max(now.replace(hour=0, minute=0, second=0, microsecond=0), HOUSE_START)
+        since = (now - start).total_seconds()
+        rate = ((HOUSE_MIN + HOUSE_MAX) / 2) / HOUSE_MEAN_STAY_S      # people leaving per second
+        return int(since * rate)
+
+    @property
+    def lights_out(self):
+        """Shown as 'lights out today': real sits plus house departures."""
+        return self.out_today + self.house_out
+
     def _house_light(self, age_s):
         self._house_n += 1
         r = random.random
@@ -148,6 +168,7 @@ class Room:
             # wind down gently: one leaves every tick until none are left
             if self.house:
                 self.house.pop(random.randrange(len(self.house)))
+                self.house_out += 1
             return
         # every few minutes the room drifts toward a new size (10, 20, 25, 31...)
         if now >= self._house_retarget_at:
@@ -160,7 +181,9 @@ class Room:
                           for _ in range(target)]
             return
         # people leave when their time is up...
+        before = len(self.house)
         self.house = [h for h in self.house if h["leaves_at"] > now]
+        self.house_out += before - len(self.house)
         gap = target - len(self.house)
         if gap > 0:
             # ...and arrive in small waves toward the target (faster when far below it)
@@ -169,6 +192,7 @@ class Room:
         elif gap < 0 and random.random() < 0.25:
             # above target: someone drifts off a little early
             self.house.pop(random.randrange(len(self.house)))
+            self.house_out += 1
 
     def _top(self):
         # who gets one of the LIGHT_SAMPLE lights every browser draws:
@@ -187,7 +211,7 @@ class Room:
     def _counts(self):
         return {
             "n": len(self._sitting()),
-            "o": self.out_today,
+            "o": self.lights_out,
             "lt": self.longest_today_ms,
             "lp": self.longest_today_tz,
             "rc": self.record_ms,
@@ -204,7 +228,7 @@ class Room:
         now = time.time()
         return {
             "now": len(self._sitting()),
-            "outToday": self.out_today,
+            "outToday": self.lights_out,
             "lights": [self._row(c, now) for c in self._top()],
             "longestTodayMs": self.longest_today_ms,
             "longestTodayTz": self.longest_today_tz,
@@ -328,7 +352,7 @@ class Room:
         held = self.pending.pop(client["visitor"], None) if client["visitor"] else None
         if held:
             client["sit_started"] = held[0]["sit_started"]
-            client["out_at_start"] = held[0].get("out_at_start", self.out_today)
+            client["out_at_start"] = held[0].get("out_at_start", self.lights_out)
             return True
         return False
 
@@ -345,7 +369,7 @@ class Room:
         c["still"] = min(server_ms, reported + REPORT_SLACK_MS) if reported > 0 else server_ms
         # what the visitor is told: lights that went out during their sit, and
         # how their sit compares with today's real sits (None if too few to say)
-        c["during"] = max(0, self.out_today - c.get("out_at_start", self.out_today))
+        c["during"] = max(0, self.lights_out - c.get("out_at_start", self.lights_out))
         n = len(self.today_ms)
         c["pct"] = round(100 * bisect.bisect_left(self.today_ms, c["still"]) / n) if n >= PCT_MIN_SITS else None
         if c["still"] >= sitlog.MIN_SIT_MS:
@@ -449,7 +473,7 @@ async def ws_endpoint(ws: WebSocket):
                     # what the browser claims about its past is not trusted
                     if not (_ms(msg.get("still")) > 0 and room.resume(client)):
                         client["sit_started"] = time.time()
-                        client["out_at_start"] = room.out_today
+                        client["out_at_start"] = room.lights_out
             except (TypeError, ValueError):
                 continue   # malformed numbers etc.: ignore the message, keep the visitor
     except WebSocketDisconnect:

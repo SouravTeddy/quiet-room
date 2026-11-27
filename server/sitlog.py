@@ -1,15 +1,17 @@
 """
 Sit log: one row per finished sit in Supabase (table public.quiet_sits, see schema.sql).
 
-Optional. Without SUPABASE_URL + SUPABASE_SECRET_KEY everything here is a no-op
+Optional. Without SUPABASE_URL + SUPABASE_PUBLISHABLE_KEY everything here is a no-op
 and the room runs exactly the same, in memory.
 
 - Writes never block the room: rows go on a queue and a background thread
   inserts them in small batches.
 - On startup the room reads its record book back (all-time longest, today's
   longest, lights out today) so a restart doesn't wipe it.
-- Uses the secret key on the `apikey` header (Supabase's current key format,
-  sb_secret_...). The key stays on the server; browsers never see it.
+- Uses the low-privilege PUBLISHABLE key (sb_publishable_...) on the `apikey`
+  header. The table lives in the Elara project; schema.sql lets this key only
+  insert sits and read three columns of quiet_sits, nothing of Elara's.
+  The key still stays on the server; browsers never see it.
 """
 import json
 import logging
@@ -41,7 +43,7 @@ def _load_dotenv():
 
 _load_dotenv()
 URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-KEY = os.environ.get("SUPABASE_SECRET_KEY", "")
+KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
 ENABLED = bool(URL and KEY)
 TABLE = f"{URL}/rest/v1/quiet_sits"
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -96,7 +98,7 @@ def _writer():
 
 def start():
     if not ENABLED:
-        log.info("sit log off (set SUPABASE_URL and SUPABASE_SECRET_KEY to turn it on)")
+        log.info("sit log off (set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to turn it on)")
         return
     threading.Thread(target=_writer, name="sitlog-writer", daemon=True).start()
     log.info("sit log on -> %s", TABLE)
@@ -117,7 +119,7 @@ def load_records() -> dict:
             rows = json.loads(r.read())
         out["longest_today_ms"] = rows[0]["duration_ms"] if rows else 0
         out["longest_today_tz"] = (rows[0].get("place") or "") if rows else ""
-        with _req(f"{TABLE}?select=id&ended_at=gte.{since}&limit=1", headers={"Prefer": "count=exact"}) as r:
+        with _req(f"{TABLE}?select=duration_ms&ended_at=gte.{since}&limit=1", headers={"Prefer": "count=exact"}) as r:
             total = r.headers.get("Content-Range", "*/0").split("/")[-1]
         out["out_today"] = int(total) if total.isdigit() else 0
         log.info("record book loaded: %s", out)

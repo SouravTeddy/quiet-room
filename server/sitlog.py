@@ -42,7 +42,7 @@ def _load_dotenv():
 
 
 _load_dotenv()
-URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+URL = re.sub(r"/rest/v1/?$", "", os.environ.get("SUPABASE_URL", "").strip().rstrip("/"))  # accept the base URL or the REST URL
 KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
 ENABLED = bool(URL and KEY)
 TABLE = f"{URL}/rest/v1/quiet_sits"

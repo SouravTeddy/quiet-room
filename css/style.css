@@ -48,32 +48,15 @@ button { font: inherit; color: inherit; }
 .enter-inner > :nth-child(1) { animation-delay: .4s; }
 .enter-inner > :nth-child(2) { animation-delay: .8s; }
 .enter-inner > :nth-child(3) { animation-delay: 1.5s; }
-.enter-inner > :nth-child(4) { animation-delay: 1.9s; }
-.enter-inner > :nth-child(5) { animation-delay: 2.3s; }
-.enter-inner > :nth-child(6) { animation-delay: 2.7s; }
+.enter-inner > :nth-child(4) { animation-delay: 2.1s; }
+.enter-inner > :nth-child(5) { animation-delay: 2.6s; }
 @keyframes rise { to { opacity: 1; transform: none; } }
 #enter h1 {
   margin-top: 26px; font-size: clamp(30px, 4.6vw, 58px); line-height: 1.12; letter-spacing: -.005em;
   color: var(--ink); text-shadow: 0 2px 40px rgba(0, 0, 0, .55);
 }
 .rule { margin-top: 22px; font-size: 12px; color: var(--dim); }
-#enterBtn { margin-top: 30px; }
-
-/* room chooser */
-.rooms { margin: 34px auto 0; width: fit-content; display: flex; gap: 4px; padding: 4px; border: 1px solid rgba(232, 228, 218, .14); border-radius: 999px; background: rgba(6, 8, 18, .25); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-.room {
-  display: inline-flex; align-items: center; gap: 9px; font-size: 10.5px; color: var(--dim);
-  background: none; border: 1px solid transparent; border-radius: 999px; padding: 8px 16px 8px 10px; cursor: pointer;
-  transition: color .5s var(--ease), border-color .5s var(--ease), background .5s var(--ease);
-}
-.room:hover { color: var(--ink); }
-.room[aria-checked="true"] { color: var(--ink); border-color: rgba(232, 228, 218, .3); background: rgba(232, 228, 218, .05); }
-.room:focus-visible { outline: 1px solid var(--lamp); outline-offset: 2px; }
-.sw { width: 18px; height: 18px; border-radius: 50%; display: inline-block; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
-.sw.rain { background: radial-gradient(circle at 35% 35%, rgba(255, 179, 92, .9) 0 12%, transparent 30%), radial-gradient(circle at 70% 60%, rgba(140, 170, 230, .7) 0 10%, transparent 24%), linear-gradient(160deg, #1b2540, #0b1020); }
-.sw.aurora { background: radial-gradient(ellipse at 50% 20%, rgba(201, 139, 255, .8), transparent 55%), radial-gradient(ellipse at 50% 70%, rgba(25, 240, 168, .85), transparent 55%), linear-gradient(180deg, #050a1d, #0b1020); }
-.rooms.end { margin-top: 30px; }
-#enterBtn { display: block; margin-left: auto; margin-right: auto; }
+#enterBtn { margin-top: 46px; }
 .note { margin-top: 20px; font-size: 11px; color: var(--dim); min-height: 1.4em; }
 .note .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); margin-right: 10px; vertical-align: 1px; box-shadow: 0 0 10px var(--amber); animation: breathe 4.5s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: .35; } }
@@ -125,8 +108,7 @@ button { font: inherit; color: inherit; }
 #endCard > :nth-child(2) { animation-delay: .45s; }
 #endCard > :nth-child(3) { animation-delay: .9s; }
 #endCard > :nth-child(4) { animation-delay: 1.3s; }
-#endCard > :nth-child(5) { animation-delay: 1.6s; }
-#endCard > :nth-child(6) { animation-delay: 1.9s; }
+#endCard > :nth-child(5) { animation-delay: 1.7s; }
 #endTime {
   margin-top: 18px; font-size: clamp(76px, 13vw, 148px); line-height: .95; font-style: normal; font-weight: 400;
   color: var(--lamp); font-variant-numeric: lining-nums tabular-nums;
@@ -136,7 +118,7 @@ button { font: inherit; color: inherit; }
 #endStats { margin-top: 26px; font-size: 11px; color: var(--dim); line-height: 2.1; }
 #endStats div::before { content: ""; display: inline-block; width: 14px; height: 1px; background: rgba(138, 148, 176, .5); vertical-align: middle; margin-right: 12px; }
 #endStats div::after { content: ""; display: inline-block; width: 14px; height: 1px; background: rgba(138, 148, 176, .5); vertical-align: middle; margin-left: 12px; }
-.row { margin-top: 26px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.row { margin-top: 40px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
 .row .pill { font-size: 18px; padding: 12px 32px 13px; }
 
 /* ---------- share ---------- */

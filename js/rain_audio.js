@@ -4,47 +4,19 @@
 // and set USE_FILE below. (Suggested source: freesound.org, search "rain window loop".)
 const USE_FILE = false;
 
-// Background music, one playlist per room. One track at a time, picked at
-// random, never the same track twice in a row. Fades in and out.
-export const PLAYLISTS = {
-  rain: [
-    { file: "./assets/music/calm-piano-with-rain.mp3", title: "calm piano with rain" },
-    { file: "./assets/music/a-rainy-day.mp3", title: "a rainy day" },
-    { file: "./assets/music/the-silent-blue-hour.mp3", title: "the silent blue hour" },
-  ],
-  aurora: [
-    { file: "./assets/music/northern-lights.mp3", title: "northern lights" },
-    { file: "./assets/music/aurora-piano.mp3", title: "aurora piano" },
-  ],
-};
-// our own rain-noise texture under the music, per room (the aurora is silent air)
-const RAIN_LEVEL = { rain: 0.07, aurora: 0 };
+// Background music: piano with rain. One track at a time, picked at random,
+// never the same track twice in a row. Fades in and out.
+export const TRACKS = [
+  { file: "./assets/music/calm-piano-with-rain.mp3", title: "calm piano with rain" },
+  { file: "./assets/music/a-rainy-day.mp3", title: "a rainy day" },
+  { file: "./assets/music/the-silent-blue-hour.mp3", title: "the silent blue hour" },
+];
 const MUSIC_LEVEL = 0.55;   // music under everything else
+const RAIN_WITH_MUSIC = 0.07; // the tracks carry their own rain; keep ours as texture only
 const FADE = 4;             // seconds
 
 export class RainAudio {
-  constructor(room = "rain") {
-    this.ctx = null; this.started = false;
-    this.muted = localStorage.getItem("qr-muted") === "1";
-    this.room = PLAYLISTS[room] ? room : "rain";
-  }
-  get tracks() { return PLAYLISTS[this.room] || []; }
-
-  // switch playlist (and the rain texture) when the room changes
-  setRoom(room) {
-    if (!PLAYLISTS[room] || room === this.room) return;
-    this.room = room;
-    if (!this.started) return;
-    const t = this.ctx.currentTime;
-    this.gain.gain.cancelScheduledValues(t); this.gain.gain.setValueAtTime(this.gain.gain.value, t);
-    this.gain.gain.linearRampToValueAtTime(RAIN_LEVEL[room] ?? 0, t + 2);
-    if (!this.el) return;
-    const g = this.musicGain.gain;
-    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + 1.2);
-    this.trackIndex = -1;
-    clearTimeout(this._switch);
-    this._switch = setTimeout(() => this.nextTrack(), 1300);
-  }
+  constructor() { this.ctx = null; this.started = false; this.muted = localStorage.getItem("qr-muted") === "1"; }
   start() {
     if (this.started) return;
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -77,13 +49,14 @@ export class RainAudio {
     this.gain = ctx.createGain(); this.gain.gain.value = 0.0;
     src.connect(lp); lp.connect(hp); hp.connect(this.gain); this.gain.connect(this.master);
     src.start();
-    this.gain.gain.linearRampToValueAtTime(RAIN_LEVEL[this.room] ?? 0.07, ctx.currentTime + 3);
+    this.gain.gain.linearRampToValueAtTime(TRACKS.length ? RAIN_WITH_MUSIC : 0.16, ctx.currentTime + 3);
     this._plinkTimer = setInterval(() => this._plink(), 900);
     this._music();
   }
 
   // ---- music ---------------------------------------------------------------
   _music() {
+    if (!TRACKS.length) return;
     this.musicGain = this.ctx.createGain();
     this.musicGain.gain.value = 0;
     this.musicGain.connect(this.master);
@@ -106,18 +79,16 @@ export class RainAudio {
   nextTrack() {
     if (!this.el) return;
     let i;
-    const list = this.tracks;
-    if (!list.length) return;
-    do { i = Math.floor(Math.random() * list.length); } while (list.length > 1 && i === this.trackIndex);
+    do { i = Math.floor(Math.random() * TRACKS.length); } while (TRACKS.length > 1 && i === this.trackIndex);
     this.trackIndex = i;
     this._fadingOut = false;
     const g = this.musicGain.gain, t = this.ctx.currentTime;
     g.cancelScheduledValues(t); g.setValueAtTime(0, t); g.linearRampToValueAtTime(MUSIC_LEVEL, t + FADE);
-    this.el.src = list[i].file;
+    this.el.src = TRACKS[i].file;
     this.el.play().catch(() => {});
-    this.onTrack?.(list[i]);
+    this.onTrack?.(TRACKS[i]);
   }
-  get track() { return this.tracks[this.trackIndex] || null; }
+  get track() { return TRACKS[this.trackIndex] || null; }
 
   _file() {
     fetch("./assets/rain.mp3").then(r => r.arrayBuffer()).then(b => this.ctx.decodeAudioData(b)).then(buf => {
@@ -127,8 +98,8 @@ export class RainAudio {
       src.connect(this.gain); this.gain.connect(this.master); src.start();
     }).catch(() => {});
   }
-  _plink() { // occasional droplet on the glass (rain room only)
-    if (this.room !== "rain" || Math.random() < 0.55 || !this.ctx) return;
+  _plink() { // occasional droplet
+    if (Math.random() < 0.55 || !this.ctx) return;
     const ctx = this.ctx, o = ctx.createOscillator(), g = ctx.createGain();
     o.type = "sine"; o.frequency.value = 1800 + Math.random() * 2400;
     g.gain.setValueAtTime(0.0, ctx.currentTime);

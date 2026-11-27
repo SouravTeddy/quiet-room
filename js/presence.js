@@ -10,6 +10,15 @@
 //         longestTodayTz, recordMs, hoursTotal, longMinute:{active, atUtc}}
 // On disconnect: auto-reconnect with backoff; the local session keeps running
 // and an honest "offline" badge shows. Nothing is faked.
+// Anonymous visitor id: random, kept in this browser only, used for "visitors per day".
+function visitorId() {
+  try {
+    let v = localStorage.getItem("qr-visitor");
+    if (!v) { v = crypto.randomUUID(); localStorage.setItem("qr-visitor", v); }
+    return v;
+  } catch { return ""; }
+}
+
 export class Presence {
   constructor(url, tz, onState, onOffline, pingEveryMs = 2000) {
     this.url = url; this.tz = tz;
@@ -27,7 +36,7 @@ export class Presence {
     this.ws = ws;
     ws.onopen = () => {
       this.online = true; this._backoff = 1000; this.onOffline(false);
-      ws.send(JSON.stringify({ t: "hello", tz: this.tz }));
+      ws.send(JSON.stringify({ t: "hello", tz: this.tz, visitor: visitorId() }));
       this._pump = setInterval(() => this._send({ t: "ping", still: this.still, state: this.state }), this.pingEveryMs);
     };
     ws.onmessage = (m) => {

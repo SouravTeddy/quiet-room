@@ -26,14 +26,14 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+import sitlog
+
 ROOT = Path(__file__).resolve().parent.parent  # project root (serves index.html)
 
 LONG_MINUTE_UTC = (15, 30)          # hour, minute UTC; 15:30 UTC = 21:00 IST
 TICK_SECONDS = 2.0
 LIGHT_SAMPLE = 150                  # max lights broadcast per state frame
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL")      # optional persistence
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 
 app = FastAPI()
 
@@ -57,35 +57,12 @@ class Room:
         return datetime.now(timezone.utc).date().isoformat()
 
     def _load(self):
-        if not (SUPABASE_URL and SUPABASE_KEY):
-            return
-        try:
-            req = urlreq.Request(
-                f"{SUPABASE_URL}/rest/v1/quiet_stats?id=eq.1&select=*",
-                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
-            )
-            with urlreq.urlopen(req, timeout=5) as r:
-                rows = json.loads(r.read())
-            if rows:
-                self.record_ms = rows[0].get("record_ms", 0)
-                self.hours_total = rows[0].get("hours_total", 0.0)
-        except Exception:
-            pass  # persistence is best-effort; the room works without it
-
-    def _save(self):
-        if not (SUPABASE_URL and SUPABASE_KEY):
-            return
-        try:
-            body = json.dumps({"id": 1, "record_ms": self.record_ms,
-                               "hours_total": round(self.hours_total, 4)}).encode()
-            req = urlreq.Request(
-                f"{SUPABASE_URL}/rest/v1/quiet_stats", data=body, method="POST",
-                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
-                         "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"},
-            )
-            urlreq.urlopen(req, timeout=5).close()
-        except Exception:
-            pass
+        # record book survives restarts when the Supabase sit log is on
+        rec = sitlog.load_records()
+        self.record_ms = rec.get("record_ms", 0)
+        self.longest_today_ms = rec.get("longest_today_ms", 0)
+        self.longest_today_tz = rec.get("longest_today_tz", "")
+        self.out_today = rec.get("out_today", 0)
 
     def _rollover_if_new_day(self):
         if self._today() != self._day:
@@ -93,7 +70,6 @@ class Room:
             self.out_today = 0
             self.longest_today_ms = 0
             self.longest_today_tz = ""
-            self._save()
 
     def _long_minute_active(self):
         now = datetime.now(timezone.utc)
@@ -143,7 +119,8 @@ class Room:
             "x": (uuid.uuid4().int % 1200 - 600) / 100.0,   # -6..6
             "y": -1.0 + (uuid.uuid4().int % 400) / 100.0,   # -1..3
             "z": -4.0 + (uuid.uuid4().int % 600) / 100.0,   # -4..2
-            "still": 0, "state": "sit", "tz": "", "last_seen": time.time(),
+            "still": 0, "state": "out", "tz": "", "visitor": "", "sit_started": None,
+            "last_seen": time.time(),
         }
         self.clients[ws] = client
         return client
@@ -151,8 +128,15 @@ class Room:
     def leave(self, ws, count_as_out=True):
         c = self.clients.pop(ws, None)
         if c and count_as_out and c["state"] == "sit":
-            self.out_today += 1
-            self._record(c["still"], c["tz"])
+            self.light_out(c)
+
+    def light_out(self, c):
+        """A sit ended (the visitor moved, or left). Count it, log it, check records."""
+        c["state"] = "out"
+        self.out_today += 1
+        self._record(c["still"], c["tz"])
+        place = (c["tz"] or "").split("/")[-1].replace("_", " ").lower()
+        sitlog.record(c["sit_started"] or (time.time() - c["still"] / 1000), c["still"], place, c["visitor"])
 
     def _record(self, still_ms, tz):
         if still_ms > self.longest_today_ms:
@@ -160,7 +144,6 @@ class Room:
             self.longest_today_tz = (tz or "").split("/")[-1].replace("_", " ")
         if still_ms > self.record_ms:
             self.record_ms = int(still_ms)
-            self._save()
 
 
 room = Room()
@@ -168,6 +151,7 @@ room = Room()
 
 @app.on_event("startup")
 async def startup():
+    sitlog.start()
     room._task = asyncio.create_task(room.broadcast_loop())
 
 
@@ -190,17 +174,19 @@ async def ws_endpoint(ws: WebSocket):
             t = msg.get("t")
             if t == "hello":
                 client["tz"] = str(msg.get("tz", ""))[:64]
+                client["visitor"] = str(msg.get("visitor", ""))[:36].lower()
             elif t == "ping":
                 client["still"] = max(0, min(float(msg.get("still", 0)), 24 * 3600e3))
                 client["state"] = "sit" if msg.get("state") == "sit" else "out"
                 client["last_seen"] = time.time()
             elif t == "out":
-                client["state"] = "out"
-                room.out_today += 1
-                room._record(client["still"], client["tz"])
+                if client["state"] == "sit":
+                    client["still"] = max(client["still"], min(float(msg.get("still", 0) or 0), 24 * 3600e3))
+                    room.light_out(client)
             elif t == "sit":
                 client["state"] = "sit"
                 client["still"] = 0
+                client["sit_started"] = time.time()
     except WebSocketDisconnect:
         pass
     finally:

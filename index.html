@@ -90,6 +90,20 @@
   </div>
 </section>
 
+<!-- sound (arrival screen and end card; hidden while sitting) -->
+<div id="soundCtl">
+  <span id="soundHint" class="mono">turn your volume up</span>
+  <button id="soundBtn" type="button" aria-pressed="true" aria-label="sound on. tap to turn sound off">
+    <svg viewBox="0 0 32 32" aria-hidden="true">
+      <path class="spk" d="M5 12.5h4.6L16 7v18l-6.4-5.5H5z"/>
+      <path class="w w1" d="M19.6 12.6a5 5 0 0 1 0 6.8"/>
+      <path class="w w2" d="M22.6 9.6a9.2 9.2 0 0 1 0 12.8"/>
+      <path class="w w3" d="M25.6 6.6a13.4 13.4 0 0 1 0 18.8"/>
+      <path class="x" d="M20.5 12.5l7 7m0-7l-7 7"/>
+    </svg>
+  </button>
+</div>
+
 <div id="offlineBadge" class="mono" hidden>offline · sitting alone, honestly</div>
 
 <!-- credit -->

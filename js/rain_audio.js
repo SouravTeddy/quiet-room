@@ -21,6 +21,8 @@ export class RainAudio {
     if (this.started) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
+    // iPhone/iPad: play like a music app, so the side silent switch doesn't mute the room
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
     this.ctx = new AC();
     this.started = true;
     // everything goes through one master gain so sound can be muted cleanly

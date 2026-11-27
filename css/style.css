@@ -147,8 +147,40 @@ button { font: inherit; color: inherit; }
 #shareToast { margin-top: 18px; min-height: 1.4em; font-size: 11px; color: var(--lamp); opacity: 0; transition: opacity .5s; }
 #shareToast.on { opacity: 1; }
 
+/* ---------- sound ---------- */
+#soundCtl {
+  position: fixed; top: max(16px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); z-index: 5;
+  display: flex; align-items: center; gap: 12px;
+  transition: opacity 1.4s var(--ease);
+}
+body.sitting #soundCtl { opacity: 0; pointer-events: none; }
+#soundBtn {
+  width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: rgba(11, 16, 32, .28); border: 1px solid var(--hair); color: var(--ink);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  transition: border-color .5s var(--ease), color .5s var(--ease), box-shadow .7s var(--ease), background .5s var(--ease);
+}
+#soundBtn:hover, #soundBtn:focus-visible { border-color: rgba(255, 217, 160, .75); color: #fff6e6; box-shadow: 0 0 30px rgba(255, 179, 92, .18); outline: none; }
+#soundBtn svg { width: 24px; height: 24px; overflow: visible; }
+#soundBtn .spk { fill: currentColor; stroke: none; }
+#soundBtn .w, #soundBtn .x { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+/* the waves breathe while sound is on */
+#soundBtn .w { opacity: .9; transform-origin: 16px 16px; animation: wave 3.2s ease-in-out infinite; }
+#soundBtn .w2 { animation-delay: .35s; } #soundBtn .w3 { animation-delay: .7s; }
+@keyframes wave { 0%, 100% { opacity: .25; } 45% { opacity: .95; } }
+#soundBtn .x { opacity: 0; transition: opacity .4s var(--ease); }
+#soundBtn[aria-pressed="false"] { color: var(--dim); }
+#soundBtn[aria-pressed="false"] .w { animation: none; opacity: 0; transition: opacity .4s var(--ease); }
+#soundBtn[aria-pressed="false"] .x { opacity: 1; }
+#soundHint {
+  font-size: 10px; color: var(--lamp); opacity: 0; transform: translateX(6px);
+  transition: opacity 1s var(--ease), transform 1s var(--ease); pointer-events: none; white-space: nowrap;
+}
+#soundCtl.hint #soundHint { opacity: .85; transform: none; }
+@media (max-width: 560px) { #soundHint { font-size: 9.5px; } }
+
 #offlineBadge {
-  position: fixed; top: 18px; right: 20px; z-index: 5;
+  position: fixed; top: 18px; left: 20px; z-index: 5;
   font-size: 10px; color: var(--dim); padding: 6px 12px; border: 1px solid rgba(138, 148, 176, .3); border-radius: 999px;
 }
 #offlineBadge[hidden] { display: none; }
@@ -186,5 +218,6 @@ body.testing #timer { bottom: 56px; }
 body.testing .footnote { bottom: 58px; }
 
 @media (prefers-reduced-motion: reduce) {
+  #soundBtn .w { animation: none; }
   .enter-inner > *, #endCard > *, .footnote { animation-duration: .01s; animation-delay: 0s !important; }
 }

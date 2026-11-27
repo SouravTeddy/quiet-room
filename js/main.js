@@ -52,6 +52,21 @@ function onLights(add, remove, reset) {
 session = new Session({ scene, audio, hud, presence });
 session.onRearm(() => stillness.arm());
 
+// ---- sound button (arrival screen and end card) -------------------------------
+const soundCtl = document.getElementById("soundCtl");
+const soundBtn = document.getElementById("soundBtn");
+const paintSoundBtn = () => {
+  const on = !audio.muted;
+  soundBtn.setAttribute("aria-pressed", String(on));
+  soundBtn.setAttribute("aria-label", on ? "sound on. tap to turn sound off" : "sound off. tap to turn sound on");
+  // can't read the device volume, so when sound is on we just remind people to turn it up
+  soundCtl.classList.toggle("hint", on && !document.body.classList.contains("sitting"));
+  window.__paintTestSound?.();
+};
+soundBtn.addEventListener("click", () => { audio.setMuted(!audio.muted); paintSoundBtn(); });
+setTimeout(paintSoundBtn, 3200);   // the hint arrives after the arrival text has settled
+new MutationObserver(paintSoundBtn).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+
 // ---- credit -----------------------------------------------------------------
 {
   const c = CONFIG.credit || {};
@@ -81,7 +96,8 @@ if (CONFIG.testing) {
 
   const soundBtn = document.getElementById("devSound");
   const paintSound = () => { soundBtn.textContent = audio.muted ? "sound off" : "sound on"; soundBtn.setAttribute("aria-pressed", String(!audio.muted)); };
-  const toggleSound = () => { audio.setMuted(!audio.muted); paintSound(); };
+  const toggleSound = () => { audio.setMuted(!audio.muted); paintSound(); paintSoundBtn(); };
+  window.__paintTestSound = paintSound;
   soundBtn.addEventListener("click", toggleSound);
   addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "m" && !e.repeat) toggleSound(); });
   paintSound();

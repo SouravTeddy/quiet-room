@@ -147,3 +147,22 @@ def load_today_durations(max_rows: int = 100000) -> list:
     except Exception as e:
         log.warning("couldn't load today's sits (percentiles start fresh): %s", e)
     return out
+
+
+def load_total_ms(max_rows: int = 500000) -> int:
+    """Sum of every logged sit (ms), for the all-time hours figure. Pages through the table."""
+    if not ENABLED:
+        return 0
+    total, n, page = 0, 0, 1000
+    try:
+        while n < max_rows:
+            with _req(f"{TABLE}?select=duration_ms&order=ended_at.asc&limit={page}&offset={n}") as r:
+                rows = json.loads(r.read())
+            total += sum(int(x["duration_ms"]) for x in rows)
+            n += len(rows)
+            if len(rows) < page:
+                break
+        log.info("all-time: %d sits, %.1f hours", n, total / 3.6e6)
+    except Exception as e:
+        log.warning("couldn't load the all-time total: %s", e)
+    return total

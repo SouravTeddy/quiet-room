@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib import request as urlreq
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import sitlog
@@ -108,6 +109,7 @@ class Room:
         self.out_today = rec.get("out_today", 0)
         # today's sit lengths, sorted, for honest percentiles
         self.today_ms = sorted(sitlog.load_today_durations())
+        self.hours_total = sitlog.load_total_ms() / 3.6e6   # real sits only, survives restarts
 
     def _rollover_if_new_day(self):
         if self._today() != self._day:
@@ -262,7 +264,6 @@ class Room:
         while True:
             await asyncio.sleep(TICK_SECONDS)
             self._rollover_if_new_day()
-            self.hours_total += len(self._sitting()) * TICK_SECONDS / 3600.0
             self.settle_pending()
             self._house_tick()
             # forget connection-rate history older than a minute
@@ -374,6 +375,7 @@ class Room:
         c["pct"] = round(100 * bisect.bisect_left(self.today_ms, c["still"]) / n) if n >= PCT_MIN_SITS else None
         if c["still"] >= sitlog.MIN_SIT_MS:
             bisect.insort(self.today_ms, int(c["still"]))
+            self.hours_total += c["still"] / 3.6e6       # same rule as the sit log
         self.out_today += 1
         self._record(c["still"], c["tz"])
         place = (c["tz"] or "").split("/")[-1].replace("_", " ").lower()
@@ -482,9 +484,28 @@ async def ws_endpoint(ws: WebSocket):
         room.leave(ws)
 
 
+STATS_KEY = os.environ.get("STATS_KEY", "")   # set on Railway; without it /api/stats is open (local dev)
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
 @app.get("/api/stats")
-async def stats():
-    return room.state_frame()
+async def stats(key: str = ""):
+    """Debug view for the owner. Private when STATS_KEY is set: ?key=..."""
+    if STATS_KEY and key != STATS_KEY:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    f = room.state_frame()
+    real_sitting = sum(1 for c in room.clients.values() if c["state"] == "sit")
+    f["breakdown"] = {
+        "sittingShown": f["now"], "sittingReal": real_sitting, "sittingHouse": len(room.house),
+        "lightsOutShown": room.lights_out, "lightsOutReal": room.out_today, "lightsOutHouse": room.house_out,
+        "note": "records, longest today, percentiles and hoursTotal are real sits only",
+        "houseUntil": HOUSE_UNTIL.isoformat(),
+    }
+    return f
 
 
 # static frontend LAST so /ws and /api win

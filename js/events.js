@@ -286,7 +286,12 @@ export class StreetEvents {
 
   // ---- vehicles --------------------------------------------------------------------
   trigger(kind) {
-    if (kind === "car") this._car();
+    // test button: a car that passes the window (so its splash can be seen and heard), from either end
+    if (kind === "car") {
+      const v = this._car({ route: rnd() < 0.6 ? "toward" : "away", force: true });
+      if (v) v.test = true;                                              // test car: doesn't wait at the lights
+      if (v && v.name === "toward") { v.s = 14; this._locate(v); }       // already on its way: past the window in ~5 s
+    }
     else if (kind === "police") this._police();
     else if (kind === "ambulance") this._ambulance();
     else if (kind === "fireworks") this._volley();
@@ -425,7 +430,7 @@ export class StreetEvents {
     if (stop && v.s < stop.sIn) {
       const dist = stop.s - v.s;
       let go = true;
-      if (!v.emergency) {
+      if (!v.emergency && !v.test) {
         const state = this.signal(stop.group, now);
         if (state === "red") go = false;
         else if (state === "amber") {

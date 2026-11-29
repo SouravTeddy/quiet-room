@@ -68,7 +68,8 @@ void main() {
 }`;
 
 const COMPOSITE_FRAG = /* glsl */`
-uniform sampler2D tSharp, tBlur, tWater, tMist;
+uniform sampler2D tSharp, tBlur, tWater, tMist, tFw;
+uniform float fwOn;
 uniform vec2 res;
 uniform float time, bright, lamp, refr, dbg, focus;
 uniform vec3 sweep;   // car glare across the window: x (uv), width, strength
@@ -108,10 +109,10 @@ void main() {
   // the glass between drops: blurred city behind a breath of mist
   // (when someone is out there, your eyes settle on the street: the view between drops sharpens a little)
   vec3 blurT = texture2D(tBlur, uv).rgb;
-  vec3 blur = mix(blurT, mix(texture2D(tSharp, uv).rgb, blurT, 0.25), focus);
+  vec3 blur = blurT;
   float mist = texture2D(tMist, uv).a;
   vec3 fog = vec3(0.06, 0.072, 0.11);
-  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42 * (1.0 - focus * 0.6));
+  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42);
 
   // light from outside reaching the glass: a soft coloured wash on the fog...
   glass += wash * (0.55 + mist * 0.9);
@@ -121,6 +122,16 @@ void main() {
   glass += vec3(1.0, 0.95, 0.86) * band * (0.05 + mist * 0.10);
   seen += vec3(1.0, 0.95, 0.86) * band * (0.25 + pow(max(dot(N, normalize(vec3((sweep.x - uv.x) * 2.0, -0.4, 0.8))), 0.0), 18.0) * 1.6);
 
+  // fireworks: their own crisp layer. Between drops: sharp, a little veiled by the mist, with a soft
+  // glow around them; inside a drop: refracted like the rest of the world
+  if (fwOn > 0.5) {
+    vec2 px = 1.0 / res;
+    vec3 fwG = texture2D(tFw, uv).rgb;
+    vec3 halo = (texture2D(tFw, uv + vec2(3.0, 0.0) * px).rgb + texture2D(tFw, uv - vec2(3.0, 0.0) * px).rgb
+               + texture2D(tFw, uv + vec2(0.0, 3.0) * px).rgb + texture2D(tFw, uv - vec2(0.0, 3.0) * px).rgb) * 0.25;
+    glass += fwG * (1.0 - mist * 0.3) + halo * 0.35;
+    seen += texture2D(tFw, uv - off).rgb * 1.05;
+  }
   vec3 col = mix(glass, seen, a);
 
   // soft bloom from the lights behind the glass
@@ -293,6 +304,7 @@ export class RainScene {
     const city = new THREE.Mesh(new THREE.PlaneGeometry(110, 60), this.cityMat);
     city.position.set(0, 3, -30);
     city.renderOrder = -3;
+    city.layers.enable(2);                    // hides fireworks behind it (depth pass of the fireworks layer)
     this.world.add(city);
 
     // your street: the road, and the buildings either side of it
@@ -311,6 +323,7 @@ export class RainScene {
         const len = z0 - z1, f = new THREE.Mesh(new THREE.PlaneGeometry(len, 20), mat);
         f.rotation.y = side * -Math.PI / 2;      // facing the street
         f.position.set(side * 6.0, ROAD_Y + 10, (z0 + z1) / 2);
+        f.layers.enable(2);
         this.world.add(f);
       }
     }
@@ -374,6 +387,11 @@ export class RainScene {
     const rtOpts = { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, type: THREE.HalfFloatType };
     // multisampled (smooth edges on thin bright things) except on low-power devices
     this.rtSharp = new THREE.WebGLRenderTarget(4, 4, { ...rtOpts, depthBuffer: true, samples: this.lite ? 0 : 4 });
+    // fireworks get their own layer: composited crisp over the glass, so the bursts read clearly
+    // while the street and buildings stay soft
+    this.rtFw = new THREE.WebGLRenderTarget(4, 4, { ...rtOpts, depthBuffer: true, samples: this.lite ? 0 : 4 });
+    this.depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
+    this.fwOn = false;
     this.rtA = new THREE.WebGLRenderTarget(4, 4, rtOpts);
     this.rtB = new THREE.WebGLRenderTarget(4, 4, rtOpts);
 
@@ -394,7 +412,7 @@ export class RainScene {
     this.compMat = new THREE.ShaderMaterial({
       vertexShader: FS_VERT, fragmentShader: COMPOSITE_FRAG, depthTest: false, depthWrite: false,
       uniforms: {
-        tSharp: { value: this.rtSharp.texture }, tBlur: { value: this.rtB.texture },
+        tSharp: { value: this.rtSharp.texture }, tBlur: { value: this.rtB.texture }, tFw: { value: this.rtFw.texture }, fwOn: { value: 0 },
         tWater: { value: this.waterTex }, tMist: { value: this.mistTex },
         res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 }, bright: { value: 0 },
         lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 }, focus: { value: 0 },
@@ -489,9 +507,31 @@ export class RainScene {
     cuE.sweep.value.set(this.events.sweep.x, this.events.sweep.w, this.events.sweep.k);
     cuE.wash.value.set(this.events.wash.r, this.events.wash.g, this.events.wash.b);
 
-    // 1. world
+    // 1. world (layer 0: everything but the fireworks)
     r.setRenderTarget(this.rtSharp);
     r.render(this.world, this.camera);
+
+    // 1b. fireworks alone: buildings as depth only, then the sparks on top
+    const F = this.events.fireworks, fwLive = F.p.length > 0 || F.shells.some((s) => s.up);
+    if (fwLive || this.fwOn) {
+      const bg = this.world.background; this.world.background = null;
+      const cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha();
+      r.setClearColor(0x000000, 0);
+      r.setRenderTarget(this.rtFw); r.clear();
+      if (fwLive) {
+        r.autoClear = false;
+        this.world.overrideMaterial = this.depthOnly;
+        this.camera.layers.set(2); r.render(this.world, this.camera);
+        this.world.overrideMaterial = null;
+        this.camera.layers.set(1); r.render(this.world, this.camera);
+        this.camera.layers.set(0);
+        r.autoClear = true;
+      }
+      r.setClearColor(cc, ca);
+      this.world.background = bg;
+      this.fwOn = fwLive;
+    }
+    this.compMat.uniforms.fwOn.value = this.fwOn ? 1 : 0;
 
     // 2. downsample, then blur (two widening passes)
     this.quad.material = this.downMat;
@@ -515,9 +555,6 @@ export class RainScene {
     const cu = this.compMat.uniforms;
     cu.time.value = t;
     cu.bright.value = this.brighten;
-    // during fireworks you look out at them: the view between the drops sharpens, then softens after
-    const show = this.events.fireworks.p.length > 40 || this.events.fireworks.shells.some((s) => s.up) ? 1 : 0;
-    cu.focus.value += (0.7 * show - cu.focus.value) * Math.min(1, dt * (show ? 0.8 : 0.3));
     cu.lamp.value = 0.92 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.15;
     this.quad.material = this.compMat;
     r.setRenderTarget(null);
@@ -535,6 +572,7 @@ export class RainScene {
     this.camera.updateProjectionMatrix();
     const sharpK = this.lite ? 0.6 : 0.8;
     this.rtSharp.setSize(Math.round(W * sharpK), Math.round(H * sharpK));
+    this.rtFw.setSize(this.rtSharp.width, this.rtSharp.height);
     this.events?.fireworks?.res.set(this.rtSharp.width, this.rtSharp.height);
     this.rtA.setSize(Math.max(2, Math.round(W / 4)), Math.max(2, Math.round(H / 4)));
     this.rtB.setSize(Math.max(2, Math.round(W / 4)), Math.max(2, Math.round(H / 4)));

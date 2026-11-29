@@ -113,6 +113,7 @@ export class Fireworks {
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
     this.lines.frustumCulled = false;
+    this.lines.layers.set(1);                 // drawn in their own crisp layer (see scene.js)
     world.add(this.lines);
 
     // heads: a soft glow at the front of the brightest sparks (stars, not tiny sparks)
@@ -130,6 +131,7 @@ export class Fireworks {
       blending: THREE.AdditiveBlending, sizeAttenuation: true,
     }));
     this.heads.frustumCulled = false;
+    this.heads.layers.set(1);
     world.add(this.heads);
   }
 
@@ -149,7 +151,7 @@ export class Fireworks {
       for (let i = 0, n = 3 + ((rnd() * 4) | 0); i < n; i++) { add({ wait: w }); w += rand(0.35, 1.6); }
     } else if (r < 0.92) {
       let w = 0;                                                       // small ones far off
-      for (let i = 0, n = 2 + ((rnd() * 3) | 0); i < n; i++) { add({ wait: w, k: rand(0.5, 0.7), x: pick([-1, 1]) * rand(10, 16), vy: rand(8.5, 10) }); w += rand(0.6, 2.2); }
+      for (let i = 0, n = 2 + ((rnd() * 3) | 0); i < n; i++) { add({ wait: w, k: rand(0.5, 0.7), x: pick([-1, 1]) * rand(10, 16), vy: rand(7.6, 8.8) }); w += rand(0.6, 2.2); }
     } else {
       let w = 0;                                                       // a finale
       for (let i = 0, n = 8 + ((rnd() * 7) | 0); i < n; i++) { add({ wait: w, type: i > n - 4 ? pick(["willow", "gold"]) : type() }); w += rand(0.12, 0.55); }
@@ -165,7 +167,7 @@ export class Fireworks {
 
   _launch(sh) {
     sh.x = sh.x ?? rand(-9, 9); sh.z = rand(-29.5, -27.5);
-    sh.y = 2; sh.vy = sh.vy ?? rand(9.6, 11.8); sh.vx = rand(-0.3, 0.3);
+    sh.y = 2; sh.vy = sh.vy ?? rand(8.6, 10.4); sh.vx = rand(-0.3, 0.3);
     sh.up = true; sh.trailT = 0;
     this.onBoom?.(0.25, sh.x / 15, this._delay(sh));        // the mortar's thump
   }

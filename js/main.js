@@ -115,4 +115,8 @@ if (CONFIG.testing) {
   const trackBtn = document.getElementById("devTrack");
   audio.onTrack = (t) => { trackBtn.textContent = `♪ ${t.title}`; };
   trackBtn.addEventListener("click", () => audio.nextTrack());
+
+  // life outside the window, on demand
+  for (const [id, kind] of [["devCar", "car"], ["devPolice", "police"], ["devFireworks", "fireworks"]])
+    document.getElementById(id).addEventListener("click", () => scene.events.trigger(kind));
 }

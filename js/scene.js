@@ -14,6 +14,7 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
 import { Raindrops } from "./raindrops.js";
+import { StreetEvents } from "./events.js";
 
 THREE.ColorManagement.enabled = false;
 
@@ -70,6 +71,8 @@ const COMPOSITE_FRAG = /* glsl */`
 uniform sampler2D tSharp, tBlur, tWater, tMist;
 uniform vec2 res;
 uniform float time, bright, lamp, refr, dbg;
+uniform vec3 sweep;   // car glare across the window: x (uv), width, strength
+uniform vec3 wash;    // coloured light on the glass (police lights, fireworks)
 uniform vec2 lampPos;
 varying vec2 vUv;
 
@@ -107,6 +110,14 @@ void main() {
   float mist = texture2D(tMist, uv).a;
   vec3 fog = vec3(0.06, 0.072, 0.11);
   vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42);
+
+  // light from outside reaching the glass: a soft coloured wash on the fog...
+  glass += wash * (0.55 + mist * 0.9);
+  seen += wash * 0.6;
+  // ...and a passing car's glare sweeping across, catching every drop in its path
+  float band = exp(-pow((uv.x - sweep.x) / max(sweep.y, 0.01), 2.0)) * sweep.z;
+  glass += vec3(1.0, 0.95, 0.86) * band * (0.05 + mist * 0.10);
+  seen += vec3(1.0, 0.95, 0.86) * band * (0.25 + pow(max(dot(N, normalize(vec3((sweep.x - uv.x) * 2.0, -0.4, 0.8))), 0.0), 18.0) * 1.6);
 
   vec3 col = mix(glass, seen, a);
 
@@ -260,6 +271,9 @@ export class RainScene {
     }));
     this.world.add(this.street);
 
+    // life outside: cars, police lights, fireworks
+    this.events = new StreetEvents(this.world, this.camera);
+
     // the sitters
     this.lightTex = softDot(128);
   }
@@ -290,7 +304,8 @@ export class RainScene {
         tSharp: { value: this.rtSharp.texture }, tBlur: { value: this.rtB.texture },
         tWater: { value: this.waterTex }, tMist: { value: this.mistTex },
         res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 }, bright: { value: 0 },
-        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 }, lampPos: { value: new THREE.Vector2(0.1, 0.1) },
+        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 },
+        sweep: { value: new THREE.Vector3(0.5, 0.2, 0) }, wash: { value: new THREE.Vector3(0, 0, 0) }, lampPos: { value: new THREE.Vector2(0.1, 0.1) },
       },
     });
   }
@@ -373,6 +388,12 @@ export class RainScene {
       s.scale.setScalar(scale);
       s.material.opacity += (target - s.material.opacity) * Math.min(dt * 3, 1);
     }
+
+    // life outside the window
+    this.events.update(dt, now / 1000);
+    const cuE = this.compMat.uniforms;
+    cuE.sweep.value.set(this.events.sweep.x, this.events.sweep.w, this.events.sweep.k);
+    cuE.wash.value.set(this.events.wash.r, this.events.wash.g, this.events.wash.b);
 
     // 1. world
     r.setRenderTarget(this.rtSharp);

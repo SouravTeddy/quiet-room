@@ -4,7 +4,7 @@ import { CONFIG } from "./config.js";
 import { RainScene } from "./scene.js";
 import { Stillness } from "./stillness.js";
 import { Presence } from "./presence.js";
-import { RainAudio } from "./rain_audio.js";
+import { RainAudio, MIX_KEYS } from "./rain_audio.js";
 import { Hud } from "./hud.js";
 import { Session } from "./session.js";
 
@@ -98,7 +98,33 @@ if (CONFIG.testing) {
   const bar = document.getElementById("devbar");
   bar.hidden = false;
   // inputs aimed at the bar (and the "m" shortcut) never end a sit
-  stillness.ignore = (e) => (e.target && e.target.closest && e.target.closest("#devbar")) || (e.type === "keydown" && e.key && e.key.toLowerCase() === "m");
+  stillness.ignore = (e) => (e.target && e.target.closest && e.target.closest("#devbar, #mixer")) || (e.type === "keydown" && e.key && e.key.toLowerCase() === "m");
+
+  // mixer: one slider per sound, 0-300% of the designed level (remembered between visits)
+  {
+    const NAMES = { music: "music", rain: "rain", road: "cars", splash: "splash", fireworks: "fireworks" };
+    const panel = document.getElementById("mixer"), rows = document.getElementById("mixRows"), out = document.getElementById("mixOut");
+    const btn = document.getElementById("devMix");
+    const fmt = (v) => `${Math.round(v * 100)}% · ${v > 0 ? (20 * Math.log10(v) >= 0 ? "+" : "") + (20 * Math.log10(v)).toFixed(1) + " dB" : "off"}`;
+    const sliders = {};
+    for (const k of MIX_KEYS) {
+      const row = document.createElement("label"); row.className = "mixRow";
+      const name = document.createElement("span"); name.textContent = NAMES[k];
+      const r = document.createElement("input"); r.type = "range"; r.min = "0"; r.max = "300"; r.step = "1"; r.value = String(Math.round(audio.mix[k] * 100));
+      const val = document.createElement("span"); val.className = "mixVal"; val.textContent = fmt(audio.mix[k]);
+      r.addEventListener("input", () => { const v = Number(r.value) / 100; audio.setMix(k, v); val.textContent = fmt(v); out.textContent = ""; });
+      row.append(name, r, val); rows.append(row); sliders[k] = { r, val };
+    }
+    btn.addEventListener("click", () => { panel.hidden = !panel.hidden; btn.setAttribute("aria-pressed", String(!panel.hidden)); });
+    document.getElementById("mixReset").addEventListener("click", () => {
+      for (const k of MIX_KEYS) { audio.setMix(k, 1); sliders[k].r.value = "100"; sliders[k].val.textContent = fmt(1); }
+      out.textContent = "reset";
+    });
+    document.getElementById("mixCopy").addEventListener("click", async () => {
+      const text = MIX_KEYS.map((k) => `${NAMES[k]} ${Math.round(audio.mix[k] * 100)}%`).join(", ");
+      try { await navigator.clipboard.writeText(text); out.textContent = "copied"; } catch { out.textContent = text; }
+    });
+  }
 
   const soundBtn = document.getElementById("devSound");
   const paintSound = () => { soundBtn.textContent = audio.muted ? "sound off" : "sound on"; soundBtn.setAttribute("aria-pressed", String(!audio.muted)); };

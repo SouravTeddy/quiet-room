@@ -130,8 +130,15 @@
   <button id="devTrack" type="button" title="next track">♪ —</button>
   <button id="devCar" type="button">car</button>
   <button id="devPolice" type="button">police</button>
-    <button id="devAmbulance" type="button">ambulance</button>
+  <button id="devAmbulance" type="button">ambulance</button>
   <button id="devFireworks" type="button">fireworks</button>
+  <button id="devMix" type="button" aria-pressed="false">mixer</button>
+</div>
+<!-- test build only: one slider per sound -->
+<div id="mixer" class="mono" hidden>
+  <div class="mixHead"><span>mixer</span><span class="mixHint">100% = the designed balance</span></div>
+  <div id="mixRows"></div>
+  <div class="mixFoot"><button id="mixReset" type="button">reset</button><button id="mixCopy" type="button">copy values</button><span id="mixOut"></span></div>
 </div>
 
 <script type="module" src="./js/main.js"></script>

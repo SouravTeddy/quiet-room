@@ -217,6 +217,20 @@ body.sitting #credit { opacity: 0; pointer-events: none; }
 }
 #devbar button[aria-pressed="false"] { color: var(--dim); border-style: dashed; }
 #devbar button:hover { border-color: var(--lamp); }
+#mixer {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 58px; z-index: 6; width: min(420px, calc(100vw - 24px));
+  padding: 12px 14px; background: rgba(6, 8, 18, .86); border: 1px dashed rgba(138, 148, 176, .4); border-radius: 14px;
+  font-size: 10px; color: var(--dim); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+#mixer .mixHead { display: flex; justify-content: space-between; margin-bottom: 8px; color: #c9a24a; }
+#mixer .mixHint { color: var(--dim); }
+#mixer .mixRow { display: grid; grid-template-columns: 70px 1fr 118px; align-items: center; gap: 10px; padding: 3px 0; }
+#mixer input[type=range] { width: 100%; accent-color: var(--lamp); }
+#mixer .mixVal { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: rgba(220, 224, 236, .85); }
+#mixer .mixFoot { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+#mixer button { font: inherit; font-size: 10px; color: inherit; background: none; border: 1px solid rgba(138, 148, 176, .45); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+#mixer button:hover { border-color: var(--lamp); }
+#mixOut { margin-left: auto; color: #c9a24a; }
 body.testing #timer { bottom: 56px; }
 body.testing .footnote { bottom: 58px; }
 

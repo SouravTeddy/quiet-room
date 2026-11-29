@@ -19,7 +19,6 @@
 // onSplash(xFrac, strength, dir), onTraffic(level, pan).
 import * as THREE from "three";
 import { Fireworks } from "./fireworks.js";
-import { People } from "./people.js";
 
 export const ROAD_Y = -2.6;      // the street surface
 const LIGHT_Y = ROAD_Y + 0.65;   // headlight height
@@ -34,8 +33,7 @@ export const CAM_Z = 7;
 const NEAR_END = 19;             // behind the window: cars start/end out of sight
 const FAR_Z = -42;               // cars start/end out of sight, behind the city backdrop (z = -30)
 const EDGE_X = 34;
-const TURN_R = 5.5;
-const APRON = 2.8;               // cars stop this far back from the junction: the zebra crossing lies between              // corner radius: wide enough to look like a car, not a game
+const TURN_R = 5.5;              // corner radius: wide enough to look like a car, not a game
 
 // physics (world units ~ metres, seconds)
 const ACCEL = 2.3, DECEL = 3.2, DECEL_HARD = 5.5, LAT_ACC = 2.4, CAR_LEN = 4.3, MIN_GAP = 2.2;
@@ -146,8 +144,8 @@ function route(...pts) {
         for (let m = i; m <= k; m += 2) pts.push(out[m]);
         pts.push(out[k]);
         stops.push({
-          s: Math.max(0, acc[i] - CAR_LEN / 2 - 0.4 - APRON),   // stop line: front bumper behind the zebra
-          sIn: acc[i] - CAR_LEN / 2 - APRON, sOut: acc[k] + CAR_LEN / 2,
+          s: Math.max(0, acc[i] - CAR_LEN / 2 - 0.4),   // stop line: front bumper just short of the box
+          sIn: acc[i] - CAR_LEN / 2, sOut: acc[k] + CAR_LEN / 2,
           group: Math.abs(d.y) > Math.abs(d.x) ? "A" : "B", J: J.id, pts,
         });
         break;
@@ -224,7 +222,6 @@ export class StreetEvents {
     this.onTraffic = null;
     this._signals();
     this.fireworks = new Fireworks(world);
-    this.people = new People(world, this);
   }
 
   // ---- drawing helpers -----------------------------------------------------------
@@ -240,9 +237,6 @@ export class StreetEvents {
   _drop(s) { this.world.remove(s); s.material.dispose(); }
   _lamp(color, size) { return { s: this._sprite(color, size), r: this._sprite(color, size) }; }
   _placeLamp(L, x, y, z, opacity, size, refl = 0.32) {
-    // a lamp right beside or behind the window can't be seen through it
-    const c = this.camera.position;
-    opacity *= smooth(1.2, 3.5, Math.hypot(x - c.x, z - c.z)) * (z < c.z - 0.5 ? 1 : 0);
     L.s.position.set(x, y, z); L.s.material.opacity = opacity; L.s.scale.setScalar(size);
     L.r.position.set(x, 2 * ROAD_Y - y + 0.25, z);
     L.r.material.opacity = Math.min(1, opacity * refl);
@@ -256,17 +250,6 @@ export class StreetEvents {
     for (const p of CYCLE) { if (t < p.t) return p[group]; t -= p.t; }
     return "red";
   }
-  // current state of a signal group and how long it has left
-  phase(group, now) {
-    let t = (now + this.cycleOffset) % CYCLE_LEN;
-    let k = 0;
-    while (t >= CYCLE[k].t) { t -= CYCLE[k].t; k++; }
-    const state = CYCLE[k][group];
-    let left = CYCLE[k].t - t;
-    for (let j = 1; j < CYCLE.length; j++) { const c = CYCLE[(k + j) % CYCLE.length]; if (c[group] !== state) break; left += c.t; }
-    return { state, left };
-  }
-
   _signals() {
     // heads at the crossroads for traffic going up your street: they face your window
     this.heads = [];
@@ -306,7 +289,6 @@ export class StreetEvents {
     if (kind === "car") this._car();
     else if (kind === "police") this._police();
     else if (kind === "ambulance") this._ambulance();
-    else if (["walker", "runner", "crosser", "dash"].includes(kind)) this.people.spawn(kind);
     else if (kind === "fireworks") this._volley();
   }
 
@@ -468,17 +450,6 @@ export class StreetEvents {
         if (segDist(P2[j].x, P2[j].y, u.pos.x - hx, u.pos.y - hz, u.pos.x + hx, u.pos.y + hz) < 1.6) {
           const dPath = A2[j] - v.s;
           vt = Math.min(vt, Math.sqrt(Math.max(0, 2 * DECEL * (dPath - CAR_LEN / 2 - MIN_GAP + (u.v * u.v) / (2 * DECEL_HARD)))));
-          break;
-        }
-      }
-    }
-    // people in the road: brake for anyone on (or about to step onto) the path ahead
-    for (const q of this.people.onRoad()) {
-      if (Math.hypot(q.x - v.pos.x, q.z - v.pos.y) > look + 12) continue;
-      for (let j = i; j < P2.length && A2[j] - v.s <= look + 10; j += 2) {
-        if (Math.hypot(P2[j].x - q.x, P2[j].y - q.z) < 1.7) {
-          const dPath = A2[j] - v.s;
-          vt = Math.min(vt, Math.sqrt(Math.max(0, 2 * DECEL * (dPath - CAR_LEN / 2 - 1.6))));
           break;
         }
       }
@@ -663,7 +634,6 @@ export class StreetEvents {
     }
     this.vehicles = keep;
     this.onTraffic?.(Math.min(1, hiss), hiss > 0 ? hissPan / hiss : 0);
-    this.people.update(dt, now);
     this.fireworks.update(dt);
     const f = this.fireworks.flash;
     this.wash.r = Math.max(this.wash.r, f[0]); this.wash.g = Math.max(this.wash.g, f[1]); this.wash.b = Math.max(this.wash.b, f[2]);

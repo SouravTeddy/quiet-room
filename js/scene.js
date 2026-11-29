@@ -222,35 +222,9 @@ void main() {
   float dash = step(abs(vW.x), 0.07) * step(0.5, fract(vW.z * 0.22));
   float onStreet = dash * (step(vW.z, -6.4) * step(-15.2, vW.z) + step(vW.z, 22.0) * step(-0.2, vW.z));
   // stop lines, each across its own lane, before each crossroads
-  float stopLine = (step(abs(vW.z + 24.6), 0.12) + step(abs(vW.z + 9.3), 0.12)) * step(-3.2, vW.x) * step(vW.x, 0.0)
-                 + (step(abs(vW.z + 12.4), 0.12) + step(abs(vW.z - 2.9), 0.12)) * step(0.0, vW.x) * step(vW.x, 3.2)
-                 + step(abs(vW.x + 6.7), 0.12) * (step(-3.2, vW.z) * step(vW.z, 0.0) + step(-18.5, vW.z) * step(vW.z, -15.3))
-                 + step(abs(vW.x - 6.7), 0.12) * (step(-6.4, vW.z) * step(vW.z, -3.2) + step(-21.7, vW.z) * step(vW.z, -18.5));
-  // zebra crossings: across your street at each side of both crossroads, and across the cross streets
-  float barsX = step(0.5, fract(vW.x * 1.0 + 0.25)) * step(abs(vW.x), 3.1);
-  float zAcross = step(-8.9, vW.z) * step(vW.z, -6.3) + step(-0.1, vW.z) * step(vW.z, 2.5)
-                + step(-24.1, vW.z) * step(vW.z, -21.5) + step(-15.5, vW.z) * step(vW.z, -12.9);
-  float barsZ = step(0.5, fract(vW.z * 1.0 + 0.25)) * step(3.6, abs(vW.x)) * step(abs(vW.x), 6.2)
-              * (step(-6.3, vW.z) * step(vW.z, -0.1) + step(-21.6, vW.z) * step(vW.z, -15.4));
-  float zebra = barsX * zAcross + barsZ;
-  col += vec3(0.032, 0.033, 0.034) * zebra * (1.0 - far * 0.5);   // worn paint on a wet road at night
+  float stopLine = (step(abs(vW.z + 21.6), 0.12) + step(abs(vW.z + 6.3), 0.12)) * step(-3.2, vW.x) * step(vW.x, 0.0)
+                 + (step(abs(vW.z + 15.4), 0.12) + step(abs(vW.z + 0.1), 0.12)) * step(0.0, vW.x) * step(vW.x, 3.2);
   col += vec3(0.10, 0.10, 0.09) * (onStreet + stopLine) * (1.0 - far * 0.6);
-  gl_FragColor = vec4(col, 1.0);
-}`;
-
-// wet paving slabs: a little lighter than the road, joints between slabs, sheen in the distance
-const PAVE_FRAG = /* glsl */`
-varying vec3 vW;
-float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
-void main() {
-  vec2 g = vW.xz / vec2(0.9, 0.9);
-  vec2 f = fract(g);
-  float joint = 1.0 - step(0.04, f.x) * step(0.04, f.y);
-  vec3 col = vec3(0.030, 0.034, 0.046) + h(floor(g)) * 0.008 - joint * 0.012;
-  float far = smoothstep(-2.0, -28.0, vW.z);
-  col += vec3(0.03, 0.036, 0.055) * far;
-  // kerb edge catches the light
-  col += vec3(0.03) * step(abs(abs(vW.x) - 3.25), 0.06);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -326,22 +300,6 @@ export class RainScene {
     road.position.set(0, ROAD_Y, -4);
     road.renderOrder = -2;
     this.world.add(road);
-    // pavements either side (raised by a kerb), broken by the cross streets
-    const paveMat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: PAVE_FRAG });
-    const kerbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.055, 0.07) });
-    for (const side of [-1, 1]) {
-      for (const [z0, z1] of [[22, 0], [-6.4, -15.3], [-21.7, -30]]) {
-        const pave = new THREE.Mesh(new THREE.PlaneGeometry(2.8, z0 - z1), paveMat);
-        pave.rotation.x = -Math.PI / 2;
-        pave.position.set(side * 4.6, ROAD_Y + 0.14, (z0 + z1) / 2);
-        pave.renderOrder = -2;
-        this.world.add(pave);
-        const kerb = new THREE.Mesh(new THREE.PlaneGeometry(z0 - z1, 0.14), kerbMat);
-        kerb.rotation.y = side * -Math.PI / 2;
-        kerb.position.set(side * 3.2, ROAD_Y + 0.07, (z0 + z1) / 2);
-        this.world.add(kerb);
-      }
-    }
     for (const side of [-1, 1]) {
       // two runs of buildings per side, broken by the crossroads
       // (on the far side of the street they continue past the window; your own wall is on the near side)

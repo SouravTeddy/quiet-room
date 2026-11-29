@@ -103,6 +103,10 @@ if (CONFIG.testing) {
   paintSound();
 
   const stillBtn = document.getElementById("devStill");
+  // test page: start with detection off so the mouse can move freely to the buttons
+  stillness.enabled = false;
+  stillBtn.textContent = "stillness off";
+  stillBtn.setAttribute("aria-pressed", "false");
   stillBtn.addEventListener("click", () => {
     stillness.enabled = !stillness.enabled;
     stillBtn.textContent = stillness.enabled ? "stillness on" : "stillness off";

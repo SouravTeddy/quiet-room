@@ -55,6 +55,8 @@ session.onRearm(() => stillness.arm());
 // street sounds follow the traffic outside
 scene.onSplash = (xFrac, strength) => audio.splash(strength, (xFrac - 0.5) * 1.6);
 scene.events.onTraffic = (level, pan) => audio.traffic(level, pan);
+scene.events.fireworks.onBoom = (strength, pan, delay) => audio.boom(strength, pan, delay);
+scene.events.fireworks.onCrackle = (count, pan, delay) => audio.crackle(count, pan, delay);
 
 // ---- sound button (arrival screen and end card) -------------------------------
 const soundCtl = document.getElementById("soundCtl");

@@ -218,8 +218,8 @@ void main() {
   float far = smoothstep(-2.0, -28.0, vW.z);
   col += vec3(0.035, 0.042, 0.065) * far;                         // sky in the wet road
   // dashed centre line down your street, and the stop line at the crossroads
-  float onStreet = step(abs(vW.x), 0.07) * step(0.5, fract(vW.z * 0.22)) * step(vW.z, -5.0) * step(-16.0, vW.z);
-  float stopLine = step(abs(vW.z + 16.3), 0.12) * step(abs(vW.x), 3.0);
+  float onStreet = step(abs(vW.x), 0.07) * step(0.5, fract(vW.z * 0.22)) * step(vW.z, -6.4) * step(-15.2, vW.z);
+  float stopLine = step(abs(vW.z + 15.3), 0.12) * step(abs(vW.x), 3.0);
   col += vec3(0.10, 0.10, 0.09) * (onStreet + stopLine) * (1.0 - far * 0.6);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -297,7 +297,7 @@ export class RainScene {
     this.world.add(road);
     for (const side of [-1, 1]) {
       // two runs of buildings per side, broken by the crossroads
-      for (const [z0, z1] of [[-4.6, -16.6], [-20.4, -30]]) {
+      for (const [z0, z1] of [[-7.0, -15.9], [-21.1, -30]]) {
         const mat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: FACADE_FRAG, uniforms: { time: { value: 0 }, side: { value: side } } });
         this.facadeMats.push(mat);
         const len = z0 - z1, f = new THREE.Mesh(new THREE.PlaneGeometry(len, 20), mat);

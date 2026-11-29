@@ -155,6 +155,47 @@ export class RainAudio {
     if (p) { p.pan.value = Math.max(-0.8, Math.min(0.8, pan)); g.connect(p); p.connect(this.master); } else g.connect(this.master);
     src.start(t, Math.random()); src.stop(t + 1);
   }
+  // ---- fireworks: the boom and crackle arrive after the light ------------------
+  boom(strength = 1, pan = 0, delay = 1) {
+    if (!this.ctx) return;
+    if (!this._noise) this._street();
+    const ctx = this.ctx, t = ctx.currentTime + delay;
+    const out = ctx.createGain(); out.gain.value = 1;
+    const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (p) { p.pan.value = Math.max(-0.7, Math.min(0.7, pan)); out.connect(p); p.connect(this.master); } else out.connect(this.master);
+    // a deep thud...
+    const o = ctx.createOscillator(); o.type = "sine";
+    o.frequency.setValueAtTime(70, t); o.frequency.exponentialRampToValueAtTime(32, t + 0.6);
+    const og = ctx.createGain(); og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.32 * strength, t + 0.02); og.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+    o.connect(og); og.connect(out); o.start(t); o.stop(t + 1.5);
+    // ...with the rumble of air, distance having taken the top off it
+    const n = ctx.createBufferSource(); n.buffer = this._noise;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 260;
+    const ng = ctx.createGain(); ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.22 * strength, t + 0.03); ng.gain.exponentialRampToValueAtTime(0.0001, t + 1.8);
+    n.connect(lp); lp.connect(ng); ng.connect(out); n.start(t, Math.random()); n.stop(t + 2);
+  }
+  // crackle: many tiny clicks (1.6 ms decaying noise), spread over a second or two
+  crackle(count = 40, pan = 0, delay = 1) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    if (!this._click) {
+      const len = Math.round(ctx.sampleRate * 0.012), b = ctx.createBuffer(1, len, ctx.sampleRate), d = b.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.0016));
+      this._click = b;
+      this._crackleBus = ctx.createBiquadFilter(); this._crackleBus.type = "highpass"; this._crackleBus.frequency.value = 900;
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 6500;   // distance softens the top
+      this._crackleBus.connect(lp); lp.connect(this.master);
+    }
+    const n = Math.min(90, count), t0 = ctx.currentTime + delay;
+    for (let i = 0; i < n; i++) {
+      const s = ctx.createBufferSource(); s.buffer = this._click; s.playbackRate.value = 0.6 + Math.random() * 0.9;
+      const g = ctx.createGain(); g.gain.value = 0.05 * (0.4 + Math.random() * 0.6);
+      const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      s.connect(g);
+      if (p) { p.pan.value = Math.max(-1, Math.min(1, pan + (Math.random() - 0.5) * 0.5)); g.connect(p); p.connect(this._crackleBus); } else g.connect(this._crackleBus);
+      s.start(t0 + Math.pow(Math.random(), 1.6) * 1.8);
+    }
+  }
   soften() { if (this.rainFilter) this.rainFilter.frequency.linearRampToValueAtTime(700, this.ctx.currentTime + 8); }
   chime() { // the light-out bell: a fifth, soft decay
     if (!this.ctx) return;

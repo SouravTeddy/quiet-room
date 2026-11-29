@@ -195,6 +195,7 @@ const flipTurns = () => { for (const c of DECK) if (!["toward", "away"].includes
 
 const HEAD = [2.6, 2.45, 2.15], TAIL = [1.9, 0.22, 0.16];   // HDR: headlights outshine everything else
 const POLICE_RED = [1.7, 0.14, 0.12], POLICE_BLUE = [0.25, 0.45, 1.9];
+const AMB_RED = [1.9, 0.12, 0.1], AMB_WHITE = [2.2, 2.2, 2.3];
 const INDICATOR = [2.6, 1.25, 0.06];
 const SIG = { red: [2.2, 0.12, 0.08], amber: [2.2, 1.1, 0.1], green: [0.15, 2.0, 0.9] };
 
@@ -207,7 +208,8 @@ export class StreetEvents {
     const t = performance.now() / 1000;
     this.nextCar = t + rand(2, 5);
     this.nextInbound = t + rand(0.5, 2);
-    this.nextPolice = t + rand(150, 300);
+    this.nextPolice = t + rand(40, 100);
+    this.nextAmbulance = t + rand(90, 200);
     this.nextFireworks = t + rand(200, 420);
     this.cycleOffset = rand(0, CYCLE_LEN);
     this.deck = [];
@@ -286,6 +288,7 @@ export class StreetEvents {
   trigger(kind) {
     if (kind === "car") this._car();
     else if (kind === "police") this._police();
+    else if (kind === "ambulance") this._ambulance();
     else if (kind === "fireworks") this._volley();
   }
 
@@ -327,7 +330,8 @@ export class StreetEvents {
     if (!path) return null;
     const vmax = rand(8.5, 12);
     const v = {
-      path, name, s: 0, v: vmax * 0.8, vmax, police: !!opts.police, stopI: 0, amber: {},
+      path, name, s: 0, v: vmax * 0.8, vmax, police: !!opts.police, ambulance: !!opts.ambulance,
+      emergency: !!(opts.police || opts.ambulance), stopI: 0, amber: {},
       heads: [this._lamp(HEAD, 1), this._lamp(HEAD, 1)],
       tails: [this._lamp(TAIL, 1), this._lamp(TAIL, 1)],
       blink: [this._lamp(INDICATOR, 0.5), this._lamp(INDICATOR, 0.5)],     // front + rear indicator, whichever side
@@ -344,6 +348,12 @@ export class StreetEvents {
       splashed: false, t: 0, braking: false, pos: path.pts[0].clone(), dir: new THREE.Vector2(1, 0), born: ++this._born,
     };
     if (v.police) { v.vmax *= 0.85; v.bar = [this._lamp(POLICE_RED, 1), this._lamp(POLICE_BLUE, 1)]; }
+    if (v.ambulance) {
+      // a van: lamps wider apart and higher; red corner beacons and a white strobe on the roof
+      v.vmax *= rand(0.95, 1.1); v.wide = 0.95; v.lift = 0.15;
+      v.bar = [this._lamp(AMB_RED, 1), this._lamp(AMB_RED, 1), this._lamp(AMB_WHITE, 1)];
+      v.beam = v.beamTo = 1; v.dipAt = v.flipAt = null;
+    }
     this.vehicles.push(v);
     return v;
   }
@@ -358,6 +368,21 @@ export class StreetEvents {
       v.parked = rand(20, 32); v.v = 0; v.vmax = 0;
     } else {
       this._car({ police: true, force: true });
+    }
+  }
+
+  _ambulance() {
+    if (this.vehicles.some((v) => v.ambulance)) return;
+    if (rnd() < 0.3) {
+      // stopped at the kerb across the street, attending, beacons going
+      const v = this._car({ ambulance: true, route: "toward", force: true });
+      const z = rand(-15, -10);
+      v.path = route([-4.5, z - 0.01], [-4.5, z]);
+      v.parked = rand(25, 40); v.v = 0; v.vmax = 0;
+    } else {
+      // on a call: usually straight along your street, past the window
+      const r = rnd();
+      this._car({ ambulance: true, force: true, ...(r < 0.75 ? { route: rnd() < 0.55 ? "toward" : "away" } : {}) });
     }
   }
 
@@ -383,7 +408,7 @@ export class StreetEvents {
     if (stop && v.s < stop.sIn) {
       const dist = stop.s - v.s;
       let go = true;
-      if (!v.police) {
+      if (!v.emergency) {
         const state = this.signal(stop.group, now);
         if (state === "red") go = false;
         else if (state === "amber") {
@@ -396,7 +421,7 @@ export class StreetEvents {
       if (go && this._blocked(v, stop)) go = false;
       v.waitGreen = free && !go && v.v < 0.2 ? (v.waitGreen || 0) + this._dt : 0;
       if (!go) vt = Math.min(vt, dist <= 0.05 ? 0 : Math.sqrt(2 * DECEL * Math.max(0, dist - 0.05)));
-      else if (v.police && dist < 6) vt = Math.min(vt, 4.5);          // through a red, carefully
+      else if (v.emergency && dist < 6) vt = Math.min(vt, 4.5);          // through a red, carefully
     }
     // the car in front
     for (const u of this.vehicles) {
@@ -478,7 +503,9 @@ export class StreetEvents {
       const got = this._car({ route: rnd() < 0.55 ? "toward" : "away" });
       this.nextInbound = now + (got ? rand(3.5, 8) : 1.0);
     }
-    if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(180, 420); }
+    // emergency vehicles: a police car every ~1.5-3 min, an ambulance every ~2.5-5 min
+    if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(80, 170); }
+    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(150, 300); }
     if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(240, 600); }
 
     this._dt = dt;
@@ -536,9 +563,10 @@ export class StreetEvents {
       const tailO = Math.min(1, (0.22 + 0.7 * smooth(0, 1, -face) + brake)) * edge * 0.85;
       const tailS = 0.6 + 0.5 * Math.max(0, -face) + brake * 0.6;
       for (const [k, side] of [[0, -1], [1, 1]]) {
-        const ox = sx * side * 0.78, oz = sz * side * 0.78;
-        this._placeLamp(v.heads[k], p.x + dx * 1.9 + ox, LIGHT_Y, p.y + dz * 1.9 + oz, headO, headS, headR);
-        this._placeLamp(v.tails[k], p.x - dx * 1.9 + ox, LIGHT_Y + 0.05, p.y - dz * 1.9 + oz, tailO, tailS);
+        const wd = v.wide || 0.78, ly = LIGHT_Y + (v.lift || 0);
+        const ox = sx * side * wd, oz = sz * side * wd;
+        this._placeLamp(v.heads[k], p.x + dx * 1.9 + ox, ly, p.y + dz * 1.9 + oz, headO, headS, headR);
+        this._placeLamp(v.tails[k], p.x - dx * 1.9 + ox, ly + 0.05 + (v.ambulance ? 0.9 : 0), p.y - dz * 1.9 + oz, tailO, tailS);
       }
       // turn indicator: blinks ~1.5 times a second on the side it's turning to
       {
@@ -551,7 +579,21 @@ export class StreetEvents {
         this._placeLamp(v.blink[0], p.x + dx * 2.0 + ox, LIGHT_Y + 0.02, p.y + dz * 2.0 + oz, fO, 0.95 + 0.7 * near, 0.45);
         this._placeLamp(v.blink[1], p.x - dx * 2.0 + ox, LIGHT_Y + 0.08, p.y - dz * 2.0 + oz, rO, 0.85 + 0.6 * near, 0.45);
       }
-      if (v.bar) {
+      if (v.ambulance) {
+        // red beacons alternate left/right quickly; the white strobe double-flashes between
+        const t = v.t;
+        const L = ((t * 3.2) % 1) < 0.42 ? 1 : 0, Rr = ((t * 3.2 + 0.5) % 1) < 0.42 ? 1 : 0;
+        const st = (t * 1.6) % 1, W = (st < 0.06 || (st > 0.13 && st < 0.19)) ? 1 : 0;
+        const r1 = L * edge, r2 = Rr * edge, w = W * edge;
+        const top = LIGHT_Y + 1.75;
+        this._placeLamp(v.bar[0], p.x - sx * 0.85 + dx * 1.6, top, p.y - sz * 0.85 + dz * 1.6, 0.1 + r1 * 0.9, 1.9 + 1.1 * near);
+        this._placeLamp(v.bar[1], p.x + sx * 0.85 + dx * 1.6, top, p.y + sz * 0.85 + dz * 1.6, 0.1 + r2 * 0.9, 1.9 + 1.1 * near);
+        this._placeLamp(v.bar[2], p.x + dx * 1.7, top + 0.05, p.y + dz * 1.7, 0.05 + w * 0.95, 2.4 + 1.4 * near);
+        const reach = Math.min(1, 0.35 + near * 1.4), red = Math.max(r1, r2);
+        this.wash.r = Math.max(this.wash.r, (red * 0.09 + w * 0.06) * reach);
+        this.wash.g = Math.max(this.wash.g, (red * 0.006 + w * 0.06) * reach);
+        this.wash.b = Math.max(this.wash.b, (red * 0.006 + w * 0.065) * reach);
+      } else if (v.bar) {
         const ph = (v.t * 2.4) % 2;
         const flash = (p0) => { const t = ph - p0; return (t > 0 && t < 0.16) || (t > 0.28 && t < 0.44) ? 1 : 0; };
         const r = flash(0) * edge, b = flash(1) * edge;

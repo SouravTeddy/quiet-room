@@ -13,6 +13,8 @@
 // - sound arrives late: light is instant, the boom and crackle come ~1 s later
 import * as THREE from "three";
 
+const SLOW = 0.62;             // the show plays at ~60% speed: everything drifts
+const CAM = { x: -3.4, z: 7 };  // where the window is (for distance, loudness, pan)
 const G = 2.4;                 // scene gravity (the city is a scale model of itself)
 const MAX = 7000;              // spark budget
 const SHUTTER = 1 / 30;        // streak length = distance travelled in one frame of film
@@ -144,14 +146,15 @@ export class Fireworks {
     if (r < 0.28) {
       add({});                                                         // one shell
     } else if (r < 0.5) {
-      const t = type(), x = rand(3, 9), w = rand(0, 0.3);             // a matched pair, either side
-      add({ type: t, x: -x }); add({ type: t, x, wait: w });
+      const t = type(), x = rand(0.35, 0.8), w = rand(0, 0.3);             // a matched pair, either side
+      const z = this._depth();                                         // (same distance, mirrored)
+      add({ type: t, x: this._midX(z) - x * this._halfW(z), z }); add({ type: t, x: this._midX(z) + x * this._halfW(z), z, wait: w });
     } else if (r < 0.8) {
       let w = 0;                                                       // a salvo
       for (let i = 0, n = 3 + ((rnd() * 4) | 0); i < n; i++) { add({ wait: w }); w += rand(0.35, 1.6); }
     } else if (r < 0.92) {
       let w = 0;                                                       // small ones far off
-      for (let i = 0, n = 2 + ((rnd() * 3) | 0); i < n; i++) { add({ wait: w, k: rand(0.5, 0.7), x: pick([-1, 1]) * rand(10, 16), vy: rand(7.6, 8.8) }); w += rand(0.6, 2.2); }
+      for (let i = 0, n = 2 + ((rnd() * 3) | 0); i < n; i++) { add({ wait: w, k: rand(0.55, 0.75), z: rand(-29.6, -28.6) }); w += rand(0.6, 2.2); }
     } else {
       let w = 0;                                                       // a finale
       for (let i = 0, n = 8 + ((rnd() * 7) | 0); i < n; i++) { add({ wait: w, type: i > n - 4 ? pick(["willow", "gold"]) : type() }); w += rand(0.12, 0.55); }
@@ -166,13 +169,26 @@ export class Fireworks {
   }
 
   _launch(sh) {
-    sh.x = sh.x ?? rand(-9, 9); sh.z = rand(-29.5, -27.5);
-    sh.y = 2; sh.vy = sh.vy ?? rand(8.6, 10.4); sh.vx = rand(-0.3, 0.3);
+    // where: anywhere across the sky, some close (over the cross street), most mid, some far
+    sh.z = sh.z ?? this._depth();
+    sh.x = sh.x ?? this._midX(sh.z) + rand(-0.9, 0.9) * this._halfW(sh.z);
+    const D = Math.hypot(sh.x - CAM.x, sh.z - CAM.z);
+    // closer shells burst lower and a little smaller, so they sit in the same band of sky
+    sh.y = 2; sh.vy = sh.vy ?? rand(7.3, 8.7) * Math.sqrt(Math.min(1, D / 36)); sh.vx = rand(-0.3, 0.3);
+    if (D < 26) sh.k = (sh.k ?? 1) * 0.75;
     sh.up = true; sh.trailT = 0;
-    this.onBoom?.(0.25, sh.x / 15, this._delay(sh));        // the mortar's thump
+    this.onBoom?.(0.25 * this._loud(sh), this._pan(sh), this._delay(sh));        // the mortar's thump
   }
 
-  _delay(sh) { return 0.9 + Math.hypot(sh.x, sh.z) / 45; }   // sound travels slower than light
+  _delay(sh) { return 0.4 + Math.hypot(sh.x - CAM.x, sh.z - CAM.z) / 34; }   // sound travels ~340 m/s (scene is ~1:10)
+  _loud(sh) { return Math.min(1.2, 26 / Math.hypot(sh.x - CAM.x, sh.z - CAM.z)); }
+  _pan(sh) { return Math.max(-0.9, Math.min(0.9, (sh.x - this._midX(sh.z)) / this._halfW(sh.z))); }
+  // how far: a few close over the cross street, most in the middle distance, some far off
+  _depth() { const r = rnd(); return r < 0.25 ? rand(-21, -16.5) : r < 0.75 ? rand(-26, -21.5) : rand(-29.6, -27.5); }
+  // half the visible width of the sky at that depth (so shells spread to both edges of the view)
+  _halfW(z) { return Math.abs(z - CAM.z) * 0.74; }
+  // the middle of the view at that depth (the window looks a little to the right)
+  _midX(z) { return CAM.x + Math.abs(z - CAM.z) * 0.236; }
 
   _burst(sh) {
     const S = SHELLS[sh.type];
@@ -194,10 +210,11 @@ export class Fireworks {
     }
     // the sky lights up for a moment
     const c = chem || blackbody(2100);
-    this.flash = [Math.max(this.flash[0], c[0] * 0.11), Math.max(this.flash[1], c[1] * 0.11), Math.max(this.flash[2], c[2] * 0.11)];
+    const fl = 0.06 * this._loud(sh);
+    this.flash = [Math.max(this.flash[0], c[0] * fl), Math.max(this.flash[1], c[1] * fl), Math.max(this.flash[2], c[2] * fl)];
     const delay = this._delay(sh);
-    this.onBoom?.(1, sh.x / 15, delay);
-    if (S.trail) this.onCrackle?.(Math.round(n * 0.5), sh.x / 15, delay + 0.3);
+    this.onBoom?.(0.85 * this._loud(sh), this._pan(sh), delay);
+    if (S.trail) this.onCrackle?.(Math.round(n * 0.45 * this._loud(sh)), this._pan(sh), delay + 0.3);
   }
 
   // a hot spark splits into smaller, faster-cooling children (gold & willow feathering)
@@ -216,6 +233,7 @@ export class Fireworks {
   }
 
   update(dt) {
+    dt *= SLOW;                                // a slow, dreamy show
     // shells: wait, rise (shedding a gold tail), burst at the top
     const keep = [];
     for (const sh of this.shells) {
@@ -282,7 +300,9 @@ export class Fireworks {
       // these shells are far behind the city: embers burn out well above the rooftops
       b *= Math.min(1, Math.max(0, (s.y - 3.5) / 3));
       if (s.star && rnd() < 0.04 && s.type === "crossette") b *= 2.5;  // glitter
-      const r = c[0] * b * 3.2, g = c[1] * b * 3.2, bl = c[2] * b * 3.2;
+      // dimmer overall; farther shells fainter
+      const dk = 2.2 * Math.min(1.1, Math.max(0.5, 24 / Math.hypot(s.x - CAM.x, s.z - CAM.z)));
+      const r = c[0] * b * dk, g = c[1] * b * dk, bl = c[2] * b * dk;
       const L = SHUTTER;
       const i6 = n * 6;
       pos[i6] = s.x - s.vx * L; pos[i6 + 1] = s.y - s.vy * L; pos[i6 + 2] = s.z - s.vz * L;

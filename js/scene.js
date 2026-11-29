@@ -129,8 +129,8 @@ void main() {
     vec3 fwG = texture2D(tFw, uv).rgb;
     vec3 halo = (texture2D(tFw, uv + vec2(3.0, 0.0) * px).rgb + texture2D(tFw, uv - vec2(3.0, 0.0) * px).rgb
                + texture2D(tFw, uv + vec2(0.0, 3.0) * px).rgb + texture2D(tFw, uv - vec2(0.0, 3.0) * px).rgb) * 0.25;
-    glass += fwG * (1.0 - mist * 0.3) + halo * 0.35;
-    seen += texture2D(tFw, uv - off).rgb * 1.05;
+    glass += fwG * (1.0 - mist * 0.3) * 0.85 + halo * 0.22;
+    seen += texture2D(tFw, uv - off).rgb * 0.85;
   }
   vec3 col = mix(glass, seen, a);
 

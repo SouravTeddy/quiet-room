@@ -19,6 +19,7 @@
 // onSplash(xFrac, strength, dir), onTraffic(level, pan).
 import * as THREE from "three";
 import { Fireworks } from "./fireworks.js";
+import { People } from "./people.js";
 
 export const ROAD_Y = -2.6;      // the street surface
 const LIGHT_Y = ROAD_Y + 0.65;   // headlight height
@@ -222,6 +223,7 @@ export class StreetEvents {
     this.onTraffic = null;
     this._signals();
     this.fireworks = new Fireworks(world);
+    this.people = new People(world, this);
   }
 
   // ---- drawing helpers -----------------------------------------------------------
@@ -289,6 +291,7 @@ export class StreetEvents {
     if (kind === "car") this._car();
     else if (kind === "police") this._police();
     else if (kind === "ambulance") this._ambulance();
+    else if (["walker", "leaver", "runner", "waiter", "pair", "across"].includes(kind)) this.people.spawn(kind);
     else if (kind === "fireworks") this._volley();
   }
 
@@ -634,6 +637,7 @@ export class StreetEvents {
     }
     this.vehicles = keep;
     this.onTraffic?.(Math.min(1, hiss), hiss > 0 ? hissPan / hiss : 0);
+    this.people.update(dt, now);
     this.fireworks.update(dt);
     const f = this.fireworks.flash;
     this.wash.r = Math.max(this.wash.r, f[0]); this.wash.g = Math.max(this.wash.g, f[1]); this.wash.b = Math.max(this.wash.b, f[2]);

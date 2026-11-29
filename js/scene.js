@@ -14,7 +14,7 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
 import { Raindrops } from "./raindrops.js";
-import { StreetEvents, ROAD_Y } from "./events.js";
+import { StreetEvents, ROAD_Y, CAM_X, CAM_Z } from "./events.js";
 
 THREE.ColorManagement.enabled = false;
 
@@ -218,8 +218,12 @@ void main() {
   float far = smoothstep(-2.0, -28.0, vW.z);
   col += vec3(0.035, 0.042, 0.065) * far;                         // sky in the wet road
   // dashed centre line down your street, and the stop line at the crossroads
-  float onStreet = step(abs(vW.x), 0.07) * step(0.5, fract(vW.z * 0.22)) * step(vW.z, -6.4) * step(-15.2, vW.z);
-  float stopLine = step(abs(vW.z + 15.3), 0.12) * step(abs(vW.x), 3.0);
+  // (dashes between the two crossroads and from the near one past the window)
+  float dash = step(abs(vW.x), 0.07) * step(0.5, fract(vW.z * 0.22));
+  float onStreet = dash * (step(vW.z, -6.4) * step(-15.2, vW.z) + step(vW.z, 22.0) * step(-0.2, vW.z));
+  // stop lines, each across its own lane, before each crossroads
+  float stopLine = (step(abs(vW.z + 21.6), 0.12) + step(abs(vW.z + 6.3), 0.12)) * step(-3.2, vW.x) * step(vW.x, 0.0)
+                 + (step(abs(vW.z + 15.4), 0.12) + step(abs(vW.z + 0.1), 0.12)) * step(0.0, vW.x) * step(vW.x, 3.2);
   col += vec3(0.10, 0.10, 0.09) * (onStreet + stopLine) * (1.0 - far * 0.6);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -266,7 +270,7 @@ export class RainScene {
     this.world = new THREE.Scene();
     this.world.background = new THREE.Color(NIGHT);
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 80);
-    this.camera.position.set(0, 0.4, 7);
+    this.camera.position.set(CAM_X, 0.4, CAM_Z);
 
     this.t0 = performance.now();
     this.brighten = 0;
@@ -291,14 +295,15 @@ export class RainScene {
 
     // your street: the road, and the buildings either side of it
     this.facadeMats = [];
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(90, 34), new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: ROAD_FRAG, depthWrite: false }));
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(90, 52), new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: ROAD_FRAG, depthWrite: false }));
     road.rotation.x = -Math.PI / 2;
-    road.position.set(0, ROAD_Y, -13);
+    road.position.set(0, ROAD_Y, -4);
     road.renderOrder = -2;
     this.world.add(road);
     for (const side of [-1, 1]) {
       // two runs of buildings per side, broken by the crossroads
-      for (const [z0, z1] of [[-7.0, -15.9], [-21.1, -30]]) {
+      // (on the far side of the street they continue past the window; your own wall is on the near side)
+      for (const [z0, z1] of (side > 0 ? [[22, -0.4], [-7.0, -15.9], [-21.1, -30]] : [[-7.0, -15.9], [-21.1, -30]])) {
         const mat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: FACADE_FRAG, uniforms: { time: { value: 0 }, side: { value: side } } });
         this.facadeMats.push(mat);
         const len = z0 - z1, f = new THREE.Mesh(new THREE.PlaneGeometry(len, 20), mat);
@@ -437,9 +442,9 @@ export class RainScene {
     const r = this.renderer;
 
     // the room breathes so you don't have to
-    this.camera.position.x = Math.sin(t * 0.11) * 0.35;
+    this.camera.position.x = CAM_X + Math.sin(t * 0.11) * 0.3;
     this.camera.position.y = 0.4 + Math.sin(t * 0.07) * 0.18;
-    this.camera.lookAt(0, 0, -4);
+    this.camera.lookAt(CAM_X + 2.6, 0, -4);    // a little toward the middle of the street
 
     this.cityMat.uniforms.time.value = t;
     for (const m of this.facadeMats) m.uniforms.time.value = t;

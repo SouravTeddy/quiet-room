@@ -1,12 +1,13 @@
-// Life outside the window. You look straight down a street:
+// Life outside the window. Your window is on the pavement of a long straight street;
+// you look along it, through two + crossroads, both signal-controlled:
 //
-//            crossroads ahead (z = CROSS_Z), signal-controlled; its signal for
-//            traffic heading up your street faces your window
-//                          |   |
-//            your street:  | ^ |   cars recede (tail lights) / approach (headlights)
-//                          | v |
-//   road in front ===========+=========== T-junction (z = FRONT_Z), signal-controlled:
-//                        [ window ]        cars pass close here and splash the glass
+//   far crossroads   ========+========  (z = CROSS_Z)
+//                          | ^ |
+//   your street            | v |        cars come straight at you / drive straight away
+//   near crossroads  ========+========  (z = FRONT_Z)
+//                          | ^ |
+//                 [window] | v |        ...and pass right beside the window: splash
+//                          | | |        (cars appear from / vanish behind you)
 //
 // Vehicles drive routes with rounded corners and simple physics: they accelerate
 // and brake smoothly, slow down BEFORE a turn according to how tight it is, keep a
@@ -27,6 +28,9 @@ const FRONT_Z = -3.2;            // road in front of the window
 const FRONT_LANE = { "1": -1.6, "-1": -4.8 };   // lane by direction of travel along x (3.2 apart)
 const CROSS_Z = -18.5;           // crossroads ahead
 const CROSS_LANE = { "1": -16.9, "-1": -20.1 };
+export const CAM_X = -3.4;       // the window: on the pavement, beside the inbound lane
+export const CAM_Z = 7;
+const NEAR_END = 19;             // behind the window: cars start/end out of sight
 const FAR_Z = -42;               // cars start/end out of sight, behind the city backdrop (z = -30)
 const EDGE_X = 34;
 const TURN_R = 5.5;              // corner radius: wide enough to look like a car, not a game
@@ -36,7 +40,7 @@ const ACCEL = 2.3, DECEL = 3.2, DECEL_HARD = 5.5, LAT_ACC = 2.4, CAR_LEN = 4.3, 
 
 // intersections: a box each car must not enter on red
 const JUNCTIONS = [
-  { id: "T", z: FRONT_Z, halfZ: 2.8, halfX: 3.4 },
+  { id: "N", z: FRONT_Z, halfZ: 2.8, halfX: 3.4 },
   { id: "X", z: CROSS_Z, halfZ: 2.8, halfX: 3.4 },
 ];
 // one signal cycle for both junctions: "A" = your street moves, "B" = the crossing roads move
@@ -149,34 +153,38 @@ function route(...pts) {
 
 function makeRoute(name, d) {
   switch (name) {
-    // coming toward you down your street, then turning left or right in front of the window
-    case "approachTurn": return route([LANE_IN, FAR_Z], [LANE_IN, FRONT_LANE[d]], [d * EDGE_X, FRONT_LANE[d]]);
-    // from the road in front, turning up your street and driving away
-    case "turnAway": return route([-d * EDGE_X, FRONT_LANE[d]], [LANE_OUT, FRONT_LANE[d]], [LANE_OUT, FAR_Z]);
-    // straight past the window
-    case "passFront": return route([-d * EDGE_X, FRONT_LANE[d]], [d * EDGE_X, FRONT_LANE[d]]);
-    // crossing at the crossroads ahead
+    // straight down your street, through both crossroads, past the window
+    case "toward": return route([LANE_IN, FAR_Z], [LANE_IN, NEAR_END]);
+    // from behind the window, straight out through both crossroads
+    case "away": return route([LANE_OUT, NEAR_END], [LANE_OUT, FAR_Z]);
+    // straight across either crossroads
+    case "crossNear": return route([-d * EDGE_X, FRONT_LANE[d]], [d * EDGE_X, FRONT_LANE[d]]);
     case "crossFar": return route([-d * EDGE_X, CROSS_LANE[d]], [d * EDGE_X, CROSS_LANE[d]]);
-    // coming from far, turning at the crossroads
-    case "approachTurnFar": return route([LANE_IN, FAR_Z], [LANE_IN, CROSS_LANE[d]], [d * EDGE_X, CROSS_LANE[d]]);
-    // from the crossroads, turning toward you, then turning in front of the window
-    case "crossTurnToward": {
-      const d2 = rnd() < 0.5 ? 1 : -1;
-      return route([-d * EDGE_X, CROSS_LANE[d]], [LANE_IN, CROSS_LANE[d]], [LANE_IN, FRONT_LANE[d2]], [d2 * EDGE_X, FRONT_LANE[d2]]);
-    }
+    // turning INTO your street toward the window (then past it)
+    case "nearTurnToward": return route([-d * EDGE_X, FRONT_LANE[d]], [LANE_IN, FRONT_LANE[d]], [LANE_IN, NEAR_END]);
+    case "farTurnToward": return route([-d * EDGE_X, CROSS_LANE[d]], [LANE_IN, CROSS_LANE[d]], [LANE_IN, NEAR_END]);
+    // from behind the window, turning off at a crossroads
+    case "awayTurnNear": return route([LANE_OUT, NEAR_END], [LANE_OUT, FRONT_LANE[d]], [d * EDGE_X, FRONT_LANE[d]]);
+    case "awayTurnFar": return route([LANE_OUT, NEAR_END], [LANE_OUT, CROSS_LANE[d]], [d * EDGE_X, CROSS_LANE[d]]);
+    // coming toward you but turning off at the near crossroads
+    case "towardTurnNear": return route([LANE_IN, FAR_Z], [LANE_IN, FRONT_LANE[d]], [d * EDGE_X, FRONT_LANE[d]]);
+    // from the near crossroads, turning up the street, away
+    case "nearTurnAway": return route([-d * EDGE_X, FRONT_LANE[d]], [LANE_OUT, FRONT_LANE[d]], [LANE_OUT, FAR_Z]);
   }
 }
 
-// a shuffled deck of (route, direction): fair over time, never 3 of the same in a row
+// a shuffled deck of (route, direction): fair over time, never 3 of the same in a row.
+// Most traffic on your street goes straight; only some turns.
 const DECK = [
-  ["approachTurn", 1], ["approachTurn", -1],
-  ["crossTurnToward", 1], ["crossTurnToward", -1],
-  ["turnAway", 1], ["turnAway", -1],
-  ["passFront", 1], ["passFront", -1],
-  ["crossFar", 1], ["crossFar", -1],
-  ["approachTurnFar", 1], ["approachTurnFar", -1],
+  ["toward", 1], ["toward", 1], ["toward", 1],
+  ["away", 1], ["away", 1], ["away", 1],
+  ["crossNear", 1], ["crossNear", -1], ["crossFar", 1], ["crossFar", -1],
+  ["nearTurnToward", 1], ["farTurnToward", -1],
+  ["awayTurnFar", 1], ["awayTurnNear", -1],
+  ["towardTurnNear", 1], ["nearTurnAway", -1],
 ];
-
+// next time round the deck the turns go the other way
+const flipTurns = () => { for (const c of DECK) if (!["toward", "away"].includes(c[0]) && rnd() < 0.5) c[1] = -c[1]; };
 
 const HEAD = [2.6, 2.45, 2.15], TAIL = [1.9, 0.22, 0.16];   // HDR: headlights outshine everything else
 const POLICE_RED = [1.7, 0.14, 0.12], POLICE_BLUE = [0.25, 0.45, 1.9];
@@ -235,20 +243,20 @@ export class StreetEvents {
   _signals() {
     // heads at the crossroads for traffic going up your street: they face your window
     this.heads = [];
-    for (const x of [-3.7, 3.7]) {
+    for (const [x, z, size] of [[-3.7, CROSS_Z - 3.2, 0.55], [3.7, CROSS_Z - 3.2, 0.55], [-3.7, FRONT_Z - 3.2, 0.7], [3.7, FRONT_Z - 3.2, 0.7]]) {
       const lamps = {};
       ["red", "amber", "green"].forEach((c, i) => {
-        lamps[c] = this._lamp(SIG[c], 0.55);
-        this._placeLamp(lamps[c], x, ROAD_Y + 3.45 - i * 0.36, CROSS_Z - 3.2, 0.05, 0.55);
+        lamps[c] = this._lamp(SIG[c], size);
+        this._placeLamp(lamps[c], x, ROAD_Y + 3.45 - i * 0.36 * size / 0.55, z, 0.05, size);
       });
       this.heads.push({ group: "A", lamps, full: true });
     }
     // heads at the T in front, for the road in front: seen side-on, only their glow
-    for (const x of [-3.9, 3.9]) {
+    for (const x of [-4.4, 4.4]) {
       const lamps = {};
       ["red", "amber", "green"].forEach((c, i) => {
         lamps[c] = this._lamp(SIG[c], 0.7);
-        this._placeLamp(lamps[c], x, ROAD_Y + 3.1 - i * 0.34, FRONT_Z - 3.2, 0.03, 0.7);
+        this._placeLamp(lamps[c], x, ROAD_Y + 2.7 - i * 0.34, FRONT_Z + 3.0, 0.03, 0.7);
       });
       this.heads.push({ group: "B", lamps, full: false });
     }
@@ -277,7 +285,8 @@ export class StreetEvents {
     // shuffled deck; reshuffle when empty; never the same (route, direction) 3 times running
     for (let tries = 0; tries < 6; tries++) {
       if (!this.deck.length) {
-        this.deck = DECK.slice();
+        flipTurns();
+        this.deck = DECK.map((c) => c.slice());
         for (let i = this.deck.length - 1; i > 0; i--) { const j = (rnd() * (i + 1)) | 0; [this.deck[i], this.deck[j]] = [this.deck[j], this.deck[i]]; }
       }
       const c = this.deck.pop();
@@ -324,7 +333,7 @@ export class StreetEvents {
     if (this.vehicles.some((v) => v.police)) return;
     if (rnd() < 0.4) {
       // parked at the kerb up your street, lights going
-      const v = this._car({ police: true, route: "approachTurn", force: true });
+      const v = this._car({ police: true, route: "toward", force: true });
       const z = rand(-14, -9);
       v.path = route([4.6, z - 0.01], [4.6, z]);
       v.parked = rand(20, 32); v.v = 0; v.vmax = 0;
@@ -447,7 +456,7 @@ export class StreetEvents {
     }
     if (now >= this.nextInbound) {
       // someone is always on the way toward the window
-      const got = this._car({ route: "approachTurn", d: rnd() < 0.5 ? 1 : -1 });
+      const got = this._car({ route: rnd() < 0.55 ? "toward" : "away" });
       this.nextInbound = now + (got ? rand(3.5, 8) : 1.0);
     }
     if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(180, 420); }
@@ -492,7 +501,8 @@ export class StreetEvents {
       const tx = cam.x - p.x, tz = cam.z - p.y, dist = Math.hypot(tx, tz) || 1;
       const face = (dx * tx + dz * tz) / dist;                         // +1 pointing at you
       const near = 1 / (1 + dist / 9);
-      const edge = Math.min(1, v.s / 3 + (v.parked != null ? 1 : 0), (v.path.length - v.s) / 3 + (v.parked != null ? 1 : 0), v.t / 0.5);
+      const edge = Math.min(1, v.s / 3 + (v.parked != null ? 1 : 0), (v.path.length - v.s) / 3 + (v.parked != null ? 1 : 0), v.t / 0.5)
+        * smooth(1.0, 4.5, cam.z - p.y);                               // gone once it's beside / behind you
 
       const headO = (0.12 + 0.88 * Math.pow(smooth(-0.35, 1, face), 1.4)) * edge;
       const headS = 0.75 + 1.7 * Math.max(0, face) * (0.3 + near);
@@ -523,18 +533,21 @@ export class StreetEvents {
         if (k > this.sweep.k) { this.sweep.k = k; this.sweep.x = this._v.x * 0.5 + 0.5; this.sweep.w = 0.08 + near * 0.3; }
       }
 
-      // the road in front: tyre hiss, and spray on the glass from cars passing close
-      if (Math.abs(p.y - FRONT_Z) < 2.0 && v.v > 0.5) {
-        const closeness = Math.max(0, 1 - Math.abs(p.x - cam.x) / 14) * Math.min(1, v.v / 9);
+      // passing the window: tyre hiss, and spray thrown onto the glass
+      {
+        const along = cam.z - p.y, side = p.x - cam.x;
+        const closeness = Math.max(0, 1 - Math.hypot(along * 0.6, side) / 14) * Math.min(1, v.v / 9);
         hiss += closeness;
-        hissPan += closeness * Math.max(-1, Math.min(1, (p.x - cam.x) / 8));
-        if (!v.splashed && Math.abs(p.x - cam.x) < 5 && v.v > 2.2) {
+        hissPan += closeness * Math.max(-1, Math.min(1, side / 6));
+        // splash as it comes alongside (inbound) or as it pulls out beside you (outbound)
+        if (!v.splashed && along > -1 && along < 3.5 && Math.abs(side) < 6.5 && v.v > 2.0) {
           v.splashed = true;
-          const nearLane = p.y > FRONT_Z;
-          if (rnd() < (nearLane ? 0.97 : 0.75)) {
-            this._v.set(p.x, ROAD_Y + 0.5, p.y).project(this.camera);
-            const strength = Math.min(1.2, 0.35 + v.v / 12) * (nearLane ? 1 : 0.65) * rand(0.85, 1.1);
-            this.onSplash?.(Math.min(1, Math.max(0, this._v.x * 0.5 + 0.5)), strength, Math.sign(dx) || 1);
+          const nearLane = Math.abs(side) < 3;
+          if (rnd() < (nearLane ? 0.98 : 0.8)) {
+            this._v.set(p.x, ROAD_Y + 0.5, Math.min(p.y, cam.z - 3.5)).project(this.camera);
+            const strength = Math.min(1.25, 0.45 + v.v / 12) * (nearLane ? 1 : 0.7) * rand(0.85, 1.1);
+            const xf = Math.min(0.92, Math.max(0.08, this._v.x * 0.5 + 0.5));
+            this.onSplash?.(xf, strength, Math.sign(side) || 1);
           }
         }
       }

@@ -15,7 +15,6 @@
 // so they show up as silhouettes against light, and are lit on the side facing you only
 // when a car's lights come from your side. Each has a mirror image in the wet road.
 import * as THREE from "three";
-import { LAMPS, LAMP_H } from "./lamps.js";
 
 const ROAD_Y = -2.6, KERB = 0.14, SIDE_Y = ROAD_Y + KERB;
 const CURB_X = 3.2;
@@ -44,14 +43,10 @@ class Figure {
     };
     this.mat = new THREE.MeshBasicMaterial({ color: BASE.clone(), side: THREE.DoubleSide });
     // the reflection: wet asphalt mirrors only part of it
-    this.rmat = new THREE.MeshBasicMaterial({ color: BASE.clone(), side: THREE.DoubleSide, transparent: true, opacity: 0.2, depthWrite: false });
-    // shadow on the ground, cast by the strongest light near them (a lamp or a car's beams)
-    this.smat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthWrite: false });
-    this.shadow = new THREE.Group();
-    world.add(this.shadow);
+    this.rmat = new THREE.MeshBasicMaterial({ color: BASE.clone(), side: THREE.DoubleSide, transparent: true, opacity: 0.4, depthWrite: false });
     this.group = new THREE.Group();
     this.mirror = new THREE.Group();
-    this.mirror.scale.y = -1.35;                              // the wet road reflects them, smeared downward
+    this.mirror.scale.y = -1;                                 // the wet road reflects them
     world.add(this.group, this.mirror);
     this.parts = {};
     const cap = (name, r, len, sx = 1, sz = 1) => {
@@ -85,10 +80,8 @@ class Figure {
   }
   _part(name, geo) {
     const m = new THREE.Mesh(geo, this.mat), r = new THREE.Mesh(geo, this.rmat);
-    const sh = new THREE.Mesh(geo, this.smat);
-    sh.matrixAutoUpdate = false; sh.renderOrder = -1;
-    this.group.add(m); this.mirror.add(r); this.shadow.add(sh);
-    this.parts[name] = [m, r, sh];
+    this.group.add(m); this.mirror.add(r);
+    this.parts[name] = [m, r];
   }
   // orient a capsule part from joint a to joint b
   _seg(name, a, b) {
@@ -105,13 +98,11 @@ class Figure {
   }
   _mirror(m, r) {
     // reflection about the ground under the figure: y -> 2*g - y (the group is scaled -1 in y)
-    // world y = -1.35 * local y  =>  mirrored about the ground g and stretched 1.35x downward
-    r.position.set(m.position.x, (m.position.y - this.g) - this.g / 1.35, m.position.z);
+    r.position.set(m.position.x, -(2 * this.g - m.position.y), m.position.z);
     r.quaternion.copy(m.quaternion);
   }
   dispose(world) {
-    world.remove(this.group, this.mirror, this.shadow);
-    this.smat.dispose();
+    world.remove(this.group, this.mirror);
     for (const [m] of Object.values(this.parts)) m.geometry.dispose();
     this.mat.dispose(); this.rmat.dispose();
   }
@@ -227,7 +218,6 @@ export class People {
       this._move(p, dt, now);
       this._pose(p, dt, now);
       this._light(p);
-      this._shadow(p);
       if (p.done) p.f.dispose(this.world); else keep.push(p);
     }
     this.list = keep;
@@ -414,50 +404,6 @@ export class People {
     }
   }
 
-  // strongest light on this person: a lamp overhead, or a car's beams
-  _keyLight(p) {
-    let best = { I: 0 };
-    for (const L of LAMPS) {
-      const d2 = (p.x - L.x) ** 2 + (p.z - L.z) ** 2;
-      const I = L.k / (1 + d2 / 7);
-      if (I > best.I) best = { I, x: L.x, y: ROAD_Y + LAMP_H, z: L.z, lamp: true };
-    }
-    for (const v of this.events.vehicles) {
-      if (!v.pos) continue;
-      const hx = v.pos.x + v.dir.x * 1.9, hz = v.pos.y + v.dir.y * 1.9;
-      const rx = p.x - hx, rz = p.z - hz, d = Math.hypot(rx, rz) || 1;
-      if (d > 30) continue;
-      const cone = (v.dir.x * rx + v.dir.y * rz) / d;
-      if (cone < 0.82) continue;
-      const I = (0.7 + 0.8 * (v.beam ?? 1)) * ((cone - 0.82) / 0.18) / (1 + (d * d) / 60) * 1.6;
-      // headlights are low: lift the virtual source so the whole body projects onto the ground
-      if (I > best.I) best = { I, x: hx, y: p.f.g + 2.7, z: hz, lamp: false };
-    }
-    return best;
-  }
-
-  _shadow(p) {
-    const f = p.f, K = this._keyLight(p);
-    p.key = K;
-    f.smat.opacity = Math.min(K.lamp ? 0.65 : 0.5, K.I * 0.95);
-    // paving slabs barely mirror; wet asphalt does, faintly
-    f.rmat.opacity = f.g > ROAD_Y + 0.05 ? 0.07 : 0.2;
-    f.shadow.visible = f.smat.opacity > 0.02;
-    if (!f.shadow.visible) return;
-    // planar projection of every part onto the ground from the light (point light)
-    const g = f.g + 0.012, lx = K.x, ly = K.y, lz = K.z, dot = ly - g;
-    const S = (this._S = this._S || new THREE.Matrix4());
-    S.set(dot, -lx, 0, lx * g,
-          0, dot - ly, 0, ly * g,
-          0, -lz, dot, lz * g,
-          0, -1, 0, dot + g);
-    for (const [m, , sh] of Object.values(f.parts)) {
-      m.updateMatrix();
-      sh.matrix.multiplyMatrices(S, m.matrix);
-      sh.matrixWorldNeedsUpdate = true;
-    }
-  }
-
   // light on the side facing you: only from cars whose beams come from your side
   _light(p) {
     const cam = this.events.camera.position;
@@ -474,9 +420,8 @@ export class People {
       const beam = 0.6 + 0.6 * (v.beam ?? 1);
       L += beam * ((cone - 0.8) / 0.2) * facing / (1 + (d * d) / 70);
     }
-    // street lamps overhead catch heads, shoulders and umbrella tops
-    for (const lp of LAMPS) L += 0.35 * lp.k / (1 + ((p.x - lp.x) ** 2 + (p.z - lp.z) ** 2) / 5);
-    L += 0.03;
-    p.f.mat.color.copy(BASE).lerp(LIT, Math.min(0.16, L * 0.1));   // a touch of light, still a silhouette
+    // street lamps overhead catch shoulders and umbrella tops a little
+    L += 0.05;
+    p.f.mat.color.copy(BASE).lerp(LIT, Math.min(0.5, L * 0.22));
   }
 }

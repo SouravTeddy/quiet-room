@@ -514,14 +514,6 @@ export class RainScene {
     const cu = this.compMat.uniforms;
     cu.time.value = t;
     cu.bright.value = this.brighten;
-    // focus settles on the street (slowly) while someone is in view, and drifts back when they've gone
-    let watch = 0;
-    this._fv = this._fv || new THREE.Vector3();
-    for (const p of this.events.people.list) {
-      this._fv.set(p.x, ROAD_Y + 1, p.z).project(this.camera);
-      if (Math.abs(this._fv.x) < 1.05 && Math.abs(this._fv.y) < 1.2 && this._fv.z < 1) watch = 1;
-    }
-    cu.focus.value += (0.85 * watch - cu.focus.value) * Math.min(1, dt * (watch ? 0.6 : 0.25));
     cu.lamp.value = 0.92 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.15;
     this.quad.material = this.compMat;
     r.setRenderTarget(null);

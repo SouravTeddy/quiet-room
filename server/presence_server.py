@@ -563,5 +563,16 @@ async def stats(key: str = ""):
     return f
 
 
+class FreshStatic(StaticFiles):
+    """Code (html/js/css) must never be served stale: a browser holding an old copy of
+    one module next to a new copy of another breaks the whole room. Browsers revalidate
+    these every load (cheap: a 304 when unchanged). Music and images cache normally."""
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if path in ("", ".") or path.endswith((".html", ".js", ".css")):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 # static frontend LAST so /ws and /api win
-app.mount("/", StaticFiles(directory=str(ROOT), html=True), name="static")
+app.mount("/", FreshStatic(directory=str(ROOT), html=True), name="static")

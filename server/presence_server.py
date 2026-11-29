@@ -58,16 +58,18 @@ PCT_MIN_SITS = 10                   # fewer sits than this today: no percentile 
 # percentiles. They switch themselves off at HOUSE_UNTIL (UTC). HOUSE_LIGHTS=0 turns
 # them off immediately.
 HOUSE_LIGHTS = int(os.environ.get("HOUSE_LIGHTS", "10"))          # 0 = off; otherwise the room size wanders
-HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "70"))                  # between HOUSE_MIN and HOUSE_MAX ambient sitters
-HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "224"))
+HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "20"))                  # between HOUSE_MIN and HOUSE_MAX ambient sitters
+HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "100"))                 # never more than this at once
+HOUSE_MODE = float(os.environ.get("HOUSE_MODE", "25"))               # most often near this; averages ~47
 HOUSE_RETARGET_S = tuple(float(x) for x in os.environ.get("HOUSE_RETARGET_S", "180,720").split(","))     # every 3-12 min the room settles toward a new size
 HOUSE_UNTIL = datetime.fromisoformat(os.environ.get("HOUSE_UNTIL", "2026-12-04T06:00:00+00:00"))
-HOUSE_MEAN_STAY_S = float(os.environ.get("HOUSE_MEAN_STAY_S", "420"))   # ~7 min average sit
+# how long a house light sits: lognormal around ~21 min (most 15-30), never under 4 or over 55 min
+HOUSE_STAY_MEDIAN_S = 21 * 60
+HOUSE_STAY_SIGMA = 0.45
+HOUSE_STAY_RANGE_S = (4 * 60, 55 * 60)
+HOUSE_MEAN_STAY_S = 23 * 60                                         # the mean of that distribution (for estimates)
+HOUSE_AVG = (HOUSE_MIN + HOUSE_MAX + HOUSE_MODE) / 3                # the room's average size
 HOUSE_START = datetime.fromisoformat(os.environ.get("HOUSE_START", "2026-11-27T09:40:00+00:00"))  # when the crowd went live
-# The crowd was resized (100-320 -> 70-224, 30% smaller) at this moment. Today's
-# departures before it are counted at the old rate, so the count never drops.
-HOUSE_RESIZED_AT = datetime.fromisoformat("2026-11-29T02:25:00+00:00")
-HOUSE_PREV_RANGE = (100, 320)
 # where house lights "are", for the longest-today line (same format as real places)
 HOUSE_PLACES = ["Kolkata", "Mumbai", "Bangalore", "Delhi", "London", "New York", "Los Angeles", "Berlin",
                 "Paris", "Lisbon", "Tokyo", "Seoul", "Singapore", "Sydney", "Toronto", "Sao Paulo",
@@ -154,14 +156,8 @@ class Room:
         if HOUSE_LIGHTS <= 0 or now >= HOUSE_UNTIL or now < HOUSE_START:
             return 0
         start = max(now.replace(hour=0, minute=0, second=0, microsecond=0), HOUSE_START)
-        rate = lambda lo, hi: ((lo + hi) / 2) / HOUSE_MEAN_STAY_S     # people leaving per second
-        if start < HOUSE_RESIZED_AT:
-            # part of today ran at the old size: count that stretch at the old rate
-            cut = min(now, HOUSE_RESIZED_AT)
-            before = (cut - start).total_seconds() * rate(*HOUSE_PREV_RANGE)
-            after = max(0.0, (now - cut).total_seconds()) * rate(HOUSE_MIN, HOUSE_MAX)
-            return int(before + after)
-        return int((now - start).total_seconds() * rate(HOUSE_MIN, HOUSE_MAX))
+        rate = HOUSE_AVG / HOUSE_MEAN_STAY_S                          # people leaving per second (~48 / 23 min)
+        return int((now - start).total_seconds() * rate)
 
     @staticmethod
     def _house_longest_seed():
@@ -171,7 +167,7 @@ class Room:
             return 0, ""
         day = now.date().toordinal()
         rnd = random.Random(day)
-        ms = int(rnd.uniform(44, 71) * 60000)           # a long sit, 44-71 min
+        ms = int(rnd.uniform(36, 52) * 60000)           # the day's long sit, 36-52 min (house sits stop at 55)
         place = rnd.choice(HOUSE_PLACES)
         start = max(now.replace(hour=0, minute=0, second=0, microsecond=0), HOUSE_START)
         if (now - start).total_seconds() * 1000 < ms * 1.2:
@@ -206,8 +202,15 @@ class Room:
             "state": "sit", "house": True,
             "place": random.choice(HOUSE_PLACES),
             "sit_started": time.time() - age_s,
-            "leaves_at": time.time() + random.expovariate(1 / HOUSE_MEAN_STAY_S),
+            "leaves_at": time.time() + self._house_stay(age_s),
         }
+
+    @staticmethod
+    def _house_stay(age_s=0.0):
+        """Seconds until this house light goes out: its whole sit is lognormal (~21 min), clamped."""
+        lo, hi = HOUSE_STAY_RANGE_S
+        total = min(hi, max(lo, random.lognormvariate(math.log(HOUSE_STAY_MEDIAN_S), HOUSE_STAY_SIGMA)))
+        return max(20.0, total - age_s)
 
     def _house_tick(self):
         now = time.time()
@@ -219,12 +222,12 @@ class Room:
             return
         # every few minutes the room drifts toward a new size (10, 20, 25, 31...)
         if now >= self._house_retarget_at:
-            self._house_target = random.randint(HOUSE_MIN, max(HOUSE_MIN, HOUSE_MAX))
+            self._house_target = int(round(random.triangular(HOUSE_MIN, HOUSE_MAX, HOUSE_MODE)))
             self._house_retarget_at = now + random.uniform(*HOUSE_RETARGET_S)
         target = self._house_target
         if not self.house:
             # first fill: a believable mix, a few long sitters, most recent
-            self.house = [self._house_light(random.choice([random.uniform(20, 240), random.uniform(240, 1500), random.uniform(1500, 3000)]))
+            self.house = [self._house_light(random.choice([random.uniform(20, 240), random.uniform(240, 1200), random.uniform(1200, 2400)]))
                           for _ in range(target)]
             return
         # people leave when their time is up...

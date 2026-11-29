@@ -127,6 +127,6 @@ if (CONFIG.testing) {
   trackBtn.addEventListener("click", () => audio.nextTrack());
 
   // life outside the window, on demand
-  for (const [id, kind] of [["devCar", "car"], ["devPolice", "police"], ["devAmbulance", "ambulance"], ["devFireworks", "fireworks"]])
+  for (const [id, kind] of [["devCar", "car"], ["devPolice", "police"], ["devAmbulance", "ambulance"], ["devWalker", "walker"], ["devRunner", "runner"], ["devCrosser", "crosser"], ["devDash", "dash"], ["devFireworks", "fireworks"]])
     document.getElementById(id).addEventListener("click", () => scene.events.trigger(kind));
 }

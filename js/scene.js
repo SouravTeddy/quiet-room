@@ -282,7 +282,8 @@ export class RainScene {
 
   _buildWorld() {
     // city backdrop
-    this.cityMat = new THREE.ShaderMaterial({ vertexShader: CITY_VERT, fragmentShader: CITY_FRAG, uniforms: { time: { value: 0 } }, depthWrite: false });
+    // writes depth so traffic starting behind it (out of sight) is hidden until it comes into view
+    this.cityMat = new THREE.ShaderMaterial({ vertexShader: CITY_VERT, fragmentShader: CITY_FRAG, uniforms: { time: { value: 0 } } });
     const city = new THREE.Mesh(new THREE.PlaneGeometry(110, 60), this.cityMat);
     city.position.set(0, 3, -30);
     city.renderOrder = -3;

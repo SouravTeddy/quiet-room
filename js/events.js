@@ -27,7 +27,7 @@ const FRONT_Z = -3.2;            // road in front of the window
 const FRONT_LANE = { "1": -1.6, "-1": -4.8 };   // lane by direction of travel along x (3.2 apart)
 const CROSS_Z = -18.5;           // crossroads ahead
 const CROSS_LANE = { "1": -16.9, "-1": -20.1 };
-const FAR_Z = -29;               // where your street disappears into the city
+const FAR_Z = -42;               // cars start/end out of sight, behind the city backdrop (z = -30)
 const EDGE_X = 34;
 const TURN_R = 5.5;              // corner radius: wide enough to look like a car, not a game
 
@@ -41,13 +41,13 @@ const JUNCTIONS = [
 ];
 // one signal cycle for both junctions: "A" = your street moves, "B" = the crossing roads move
 const CYCLE = [
-  { A: "green", B: "red", t: 16 },
-  { A: "amber", B: "red", t: 3 },
-  { A: "red", B: "red", t: 1.6 },
-  { A: "red", B: "green", t: 14 },
-  { A: "red", B: "amber", t: 3 },
-  { A: "red", B: "red", t: 1.6 },
-];
+  { A: "green", B: "red", t: 9 },
+  { A: "amber", B: "red", t: 2 },
+  { A: "red", B: "red", t: 0.8 },
+  { A: "red", B: "green", t: 5.5 },
+  { A: "red", B: "amber", t: 2 },
+  { A: "red", B: "red", t: 0.8 },
+];   // short city cycle: your street waits ~8 s on red, the cross roads ~12 s
 const CYCLE_LEN = CYCLE.reduce((a, p) => a + p.t, 0);
 
 function softDot(size = 64) {
@@ -169,7 +169,7 @@ function makeRoute(name, d) {
 
 // a shuffled deck of (route, direction): fair over time, never 3 of the same in a row
 const DECK = [
-  ["approachTurn", 1], ["approachTurn", -1], ["approachTurn", 1], ["approachTurn", -1],
+  ["approachTurn", 1], ["approachTurn", -1],
   ["crossTurnToward", 1], ["crossTurnToward", -1],
   ["turnAway", 1], ["turnAway", -1],
   ["passFront", 1], ["passFront", -1],
@@ -190,6 +190,7 @@ export class StreetEvents {
     this.vehicles = [];
     const t = performance.now() / 1000;
     this.nextCar = t + rand(2, 5);
+    this.nextInbound = t + rand(0.5, 2);
     this.nextPolice = t + rand(150, 300);
     this.nextFireworks = t + rand(200, 420);
     this.cycleOffset = rand(0, CYCLE_LEN);
@@ -291,7 +292,8 @@ export class StreetEvents {
   _clearAt(path) {
     // nobody parked on top of the start of this route
     const p = path.pts[0];
-    return !this.vehicles.some((v) => v.pos && v.pos.distanceTo(p) < CAR_LEN + 5);
+    // enough room ahead to stop from the speed a new car starts at
+    return !this.vehicles.some((v) => v.pos && v.pos.distanceTo(p) < CAR_LEN + MIN_GAP + 12);
   }
 
   _car(opts = {}) {
@@ -408,10 +410,15 @@ export class StreetEvents {
     // don't block the box: only go in if there's room for me on the other side
     const exitS = stop.sOut + MIN_GAP;
     const P = v.path; let ei = P.acc.findIndex((a) => a >= exitS); if (ei < 0) ei = P.pts.length - 1;
-    const exitPt = P.pts[ei];
+    const exitPt = P.pts[ei], exitPrev = P.pts[Math.max(0, ei - 2)];
+    let ex = exitPt.x - exitPrev.x, ez = exitPt.y - exitPrev.y; const el = Math.hypot(ex, ez) || 1; ex /= el; ez /= el;
     for (const u of this.vehicles) {
-      if (u === v || u.parked != null || !u.pos) continue;
-      if (u.v < 1.5 && Math.hypot(u.pos.x - exitPt.x, u.pos.y - exitPt.y) < CAR_LEN * 0.9) return true;
+      if (u === v || u.parked != null || !u.pos || u.v >= 1.5) continue;
+      // only a car standing in MY exit lane, facing my way, blocks me (not the opposite lane)
+      if (u.dir.x * ex + u.dir.y * ez < 0.7) continue;
+      const rx = u.pos.x - exitPt.x, rz = u.pos.y - exitPt.y;
+      const along = rx * ex + rz * ez, across = Math.abs(rx * ez - rz * ex);
+      if (across < 1.5 && along > -CAR_LEN && along < CAR_LEN) return true;
     }
     if (v.waitGreen > 8) return false;            // been waiting at a green a long time: ease in
     const myEta = (stop.sIn - v.s) / Math.max(v.v, 1.5);
@@ -437,6 +444,11 @@ export class StreetEvents {
     if (now >= this.nextCar) {
       const got = this._car();
       this.nextCar = now + (got ? rand(4, 14) : 1.5);   // busy start: try again shortly
+    }
+    if (now >= this.nextInbound) {
+      // someone is always on the way toward the window
+      const got = this._car({ route: "approachTurn", d: rnd() < 0.5 ? 1 : -1 });
+      this.nextInbound = now + (got ? rand(3.5, 8) : 1.0);
     }
     if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(180, 420); }
     if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(240, 600); }

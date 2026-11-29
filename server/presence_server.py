@@ -58,12 +58,20 @@ PCT_MIN_SITS = 10                   # fewer sits than this today: no percentile 
 # percentiles. They switch themselves off at HOUSE_UNTIL (UTC). HOUSE_LIGHTS=0 turns
 # them off immediately.
 HOUSE_LIGHTS = int(os.environ.get("HOUSE_LIGHTS", "10"))          # 0 = off; otherwise the room size wanders
-HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "100"))                # between HOUSE_MIN and HOUSE_MAX ambient sitters
-HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "320"))
+HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "70"))                  # between HOUSE_MIN and HOUSE_MAX ambient sitters
+HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "224"))
 HOUSE_RETARGET_S = tuple(float(x) for x in os.environ.get("HOUSE_RETARGET_S", "180,720").split(","))     # every 3-12 min the room settles toward a new size
 HOUSE_UNTIL = datetime.fromisoformat(os.environ.get("HOUSE_UNTIL", "2026-12-04T06:00:00+00:00"))
 HOUSE_MEAN_STAY_S = float(os.environ.get("HOUSE_MEAN_STAY_S", "420"))   # ~7 min average sit
 HOUSE_START = datetime.fromisoformat(os.environ.get("HOUSE_START", "2026-11-27T09:40:00+00:00"))  # when the crowd went live
+# The crowd was resized (100-320 -> 70-224, 30% smaller) at this moment. Today's
+# departures before it are counted at the old rate, so the count never drops.
+HOUSE_RESIZED_AT = datetime.fromisoformat("2026-11-29T02:25:00+00:00")
+HOUSE_PREV_RANGE = (100, 320)
+# where house lights "are", for the longest-today line (same format as real places)
+HOUSE_PLACES = ["Kolkata", "Mumbai", "Bangalore", "Delhi", "London", "New York", "Los Angeles", "Berlin",
+                "Paris", "Lisbon", "Tokyo", "Seoul", "Singapore", "Sydney", "Toronto", "Sao Paulo",
+                "Mexico City", "Dubai", "Istanbul", "Amsterdam", "Chicago", "Jakarta", "Manila", "Nairobi"]
 
 
 app = FastAPI()
@@ -89,6 +97,8 @@ class Room:
         self.today_ms = []                 # today's sit lengths (sorted)
         self.house = []                    # launch-week ambient sitters (no socket)
         self.house_out = self._house_out_estimate()   # house lights gone out today (display only)
+        # longest house sit that ended today (display only); seeded per day so it's stable across restarts
+        self.house_longest_ms, self.house_longest_place = self._house_longest_seed()
         self._house_n = 0
         self._house_target = 0
         self._house_retarget_at = 0.0
@@ -116,6 +126,7 @@ class Room:
             self._day = self._today()
             self.out_today = 0
             self.house_out = 0
+            self.house_longest_ms, self.house_longest_place = self._house_longest_seed()
             self.longest_today_ms = 0
             self.longest_today_tz = ""
             self.today_ms = []
@@ -143,9 +154,43 @@ class Room:
         if HOUSE_LIGHTS <= 0 or now >= HOUSE_UNTIL or now < HOUSE_START:
             return 0
         start = max(now.replace(hour=0, minute=0, second=0, microsecond=0), HOUSE_START)
-        since = (now - start).total_seconds()
-        rate = ((HOUSE_MIN + HOUSE_MAX) / 2) / HOUSE_MEAN_STAY_S      # people leaving per second
-        return int(since * rate)
+        rate = lambda lo, hi: ((lo + hi) / 2) / HOUSE_MEAN_STAY_S     # people leaving per second
+        if start < HOUSE_RESIZED_AT:
+            # part of today ran at the old size: count that stretch at the old rate
+            cut = min(now, HOUSE_RESIZED_AT)
+            before = (cut - start).total_seconds() * rate(*HOUSE_PREV_RANGE)
+            after = max(0.0, (now - cut).total_seconds()) * rate(HOUSE_MIN, HOUSE_MAX)
+            return int(before + after)
+        return int((now - start).total_seconds() * rate(HOUSE_MIN, HOUSE_MAX))
+
+    @staticmethod
+    def _house_longest_seed():
+        """Same value for the whole day (derived from the date), only once that much of the day has passed."""
+        now = datetime.now(timezone.utc)
+        if HOUSE_LIGHTS <= 0 or now >= HOUSE_UNTIL or now < HOUSE_START:
+            return 0, ""
+        day = now.date().toordinal()
+        rnd = random.Random(day)
+        ms = int(rnd.uniform(44, 71) * 60000)           # a long sit, 44-71 min
+        place = rnd.choice(HOUSE_PLACES)
+        start = max(now.replace(hour=0, minute=0, second=0, microsecond=0), HOUSE_START)
+        if (now - start).total_seconds() * 1000 < ms * 1.2:
+            return 0, ""                                 # too early in the day for a sit that long to have ended
+        return ms, place
+
+    def _house_left(self, h, now):
+        """A house light went out: count it, and let it set the shown longest-today."""
+        self.house_out += 1
+        ms = (now - h["sit_started"]) * 1000
+        if ms > self.house_longest_ms:
+            self.house_longest_ms = int(ms)
+            self.house_longest_place = h.get("place", "")
+
+    def _shown_longest(self):
+        """Longest-today as visitors see it: the longer of real and house sits."""
+        if self.house_longest_ms > self.longest_today_ms:
+            return self.house_longest_ms, self.house_longest_place
+        return self.longest_today_ms, self.longest_today_tz
 
     @property
     def lights_out(self):
@@ -156,9 +201,10 @@ class Room:
         self._house_n += 1
         r = random.random
         return {
-            "id": f"h{self._house_n}",          # 'h' never appears in real (hex) ids
+            "id": self._new_id(),               # same id space as real visitors
             "x": r() * 12 - 6, "y": -1 + r() * 4, "z": -4 + r() * 6,
             "state": "sit", "house": True,
+            "place": random.choice(HOUSE_PLACES),
             "sit_started": time.time() - age_s,
             "leaves_at": time.time() + random.expovariate(1 / HOUSE_MEAN_STAY_S),
         }
@@ -169,8 +215,7 @@ class Room:
         if not active:
             # wind down gently: one leaves every tick until none are left
             if self.house:
-                self.house.pop(random.randrange(len(self.house)))
-                self.house_out += 1
+                self._house_left(self.house.pop(random.randrange(len(self.house))), now)
             return
         # every few minutes the room drifts toward a new size (10, 20, 25, 31...)
         if now >= self._house_retarget_at:
@@ -183,9 +228,17 @@ class Room:
                           for _ in range(target)]
             return
         # people leave when their time is up...
-        before = len(self.house)
-        self.house = [h for h in self.house if h["leaves_at"] > now]
-        self.house_out += before - len(self.house)
+        keep = []
+        for h in self.house:
+            if h["leaves_at"] > now:
+                keep.append(h)
+            else:
+                self._house_left(h, now)
+        self.house = keep
+        # never below the floor: if a wave of people just left, others arrive at once
+        if len(self.house) < HOUSE_MIN:
+            for _ in range(HOUSE_MIN - len(self.house)):
+                self.house.append(self._house_light(0))
         gap = target - len(self.house)
         if gap > 0:
             # ...and arrive in small waves toward the target (faster when far below it)
@@ -193,8 +246,7 @@ class Room:
                 self.house.append(self._house_light(0))
         elif gap < 0 and random.random() < 0.25:
             # above target: someone drifts off a little early
-            self.house.pop(random.randrange(len(self.house)))
-            self.house_out += 1
+            self._house_left(self.house.pop(random.randrange(len(self.house))), now)
 
     def _top(self):
         # who gets one of the LIGHT_SAMPLE lights every browser draws:
@@ -214,8 +266,8 @@ class Room:
         return {
             "n": len(self._sitting()),
             "o": self.lights_out,
-            "lt": self.longest_today_ms,
-            "lp": self.longest_today_tz,
+            "lt": self._shown_longest()[0],
+            "lp": self._shown_longest()[1],
             "rc": self.record_ms,
             "lm": 1 if self._long_minute_active() else 0,
         }
@@ -232,8 +284,8 @@ class Room:
             "now": len(self._sitting()),
             "outToday": self.lights_out,
             "lights": [self._row(c, now) for c in self._top()],
-            "longestTodayMs": self.longest_today_ms,
-            "longestTodayTz": self.longest_today_tz,
+            "longestTodayMs": self._shown_longest()[0],
+            "longestTodayTz": self._shown_longest()[1],
             "recordMs": self.record_ms,
             "hoursTotal": round(self.hours_total, 3),
             "longMinute": {"active": self._long_minute_active(), "atUtc": f"{h:02d}:{m:02d}Z"},
@@ -502,8 +554,11 @@ async def stats(key: str = ""):
     f["breakdown"] = {
         "sittingShown": f["now"], "sittingReal": real_sitting, "sittingHouse": len(room.house),
         "lightsOutShown": room.lights_out, "lightsOutReal": room.out_today, "lightsOutHouse": room.house_out,
+        "longestTodayReal": [room.longest_today_ms, room.longest_today_tz],
+        "longestTodayHouse": [room.house_longest_ms, room.house_longest_place],
         "note": "records, longest today, percentiles and hoursTotal are real sits only",
         "houseUntil": HOUSE_UNTIL.isoformat(),
+        "houseRange": [HOUSE_MIN, HOUSE_MAX] if HOUSE_LIGHTS > 0 else [0, 0],
     }
     return f
 

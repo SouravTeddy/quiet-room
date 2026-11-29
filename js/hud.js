@@ -10,9 +10,18 @@ export class Hud {
     this.enterCount = document.getElementById("enterCount");
   }
   // one serif line on arrival; it fades so the room can take over
+  // the arrival line and the counter always show the same number
+  _counter(n) {
+    const st = this._state || {};
+    const parts = [COPY.counter(n, st.outToday ?? 0)];
+    const lt = COPY.longestToday(st.longestTodayMs ?? 0, st.longestTodayTz);
+    if (lt) parts.push(lt);
+    this.l2.textContent = parts.join("   ·   ");
+  }
   show(n) {
     this._n = n;
     this.l1.textContent = n > 1 ? COPY.arrive(n) : COPY.arriveSolo;
+    this._counter(n);
     this.el.classList.remove("quiet");
     this.el.classList.add("on");
     this.timerEl.classList.add("on");
@@ -21,17 +30,14 @@ export class Hud {
   }
   tick(state) {
     if (!state) return;
-    const parts = [COPY.counter(state.now ?? 0, state.outToday ?? 0)];
-    const lt = COPY.longestToday(state.longestTodayMs ?? 0, state.longestTodayTz);
-    if (lt) parts.push(lt);
-    this.l2.textContent = parts.join("   ·   ");
-    // the arrival line is still showing and more people have arrived since: say so
-    // (only ever grows, so a stale count from before my own sit registered can't undo it)
+    this._state = state;
     const now = state.now ?? 0;
-    if (this.el.classList.contains("on") && !this.el.classList.contains("quiet") && now > (this._n || 0)) {
+    // while the arrival line is showing, it follows the room (up or down) with the counter
+    if (this.el.classList.contains("on") && !this.el.classList.contains("quiet") && now > 0 && now !== this._n) {
       this._n = now;
-      this.l1.textContent = COPY.arrive(now);
+      this.l1.textContent = now > 1 ? COPY.arrive(now) : COPY.arriveSolo;
     }
+    this._counter(now > 0 ? now : (this._n || 0));   // same number as the line while it shows
     // arrival screen: a live count of who's already sitting
     if (this.enterCount) {
       const n = state.now ?? 0;

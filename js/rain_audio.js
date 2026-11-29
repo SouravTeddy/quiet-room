@@ -7,12 +7,25 @@ const USE_FILE = false;
 // Background music: piano with rain. One track at a time, picked at random,
 // never the same track twice in a row. Fades in and out.
 export const TRACKS = [
-  { file: "./assets/music/calm-piano-with-rain.mp3", title: "calm piano with rain" },
-  { file: "./assets/music/a-rainy-day.mp3", title: "a rainy day" },
-  { file: "./assets/music/the-silent-blue-hour.mp3", title: "the silent blue hour" },
-  { file: "./assets/music/warm-rain.mp3", title: "warm rain" },                     // grand_project, Pixabay licence
-  { file: "./assets/music/gymnopedie-no-1.mp3", title: "gymnopédie no. 1" },         // Kevin MacLeod, CC BY 4.0 (credited in the footer)
+  // lufs: measured integrated loudness; each track is levelled to the same loudness
+  { file: "./assets/music/calm-piano-with-rain.mp3", title: "calm piano with rain", lufs: -16.0 },
+  { file: "./assets/music/a-rainy-day.mp3", title: "a rainy day", lufs: -11.0 },
+  { file: "./assets/music/the-silent-blue-hour.mp3", title: "the silent blue hour", lufs: -20.6 },
+  { file: "./assets/music/warm-rain.mp3", title: "warm rain", lufs: -13.3 },                          // grand_project, Pixabay licence
+  { file: "./assets/music/gymnopedie-no-1.mp3", title: "gymnopédie no. 1", lufs: -20.4 },             // Kevin MacLeod, CC BY 4.0 (credited in the footer)
 ];
+const MUSIC_LUFS = -18;
+const trackGain = (t) => Math.min(1.6, Math.pow(10, (MUSIC_LUFS - (t.lufs ?? MUSIC_LUFS)) / 20));
+
+// Recorded sounds (all levelled to -20 LUFS / the splash to -16 when prepared):
+//  rain-loop: Mixkit "Long rain ambience" (90 s, seamless) - the rain outside
+//  wet-road-loop: Mixkit "Driving in the rain" (32 s, seamless) - tyres on the wet road
+//  glass-splash: spray hitting the window (1.1 s; its peak is ~0.38 s in)
+// Levels relative to the music (which sits at about -23 LUFS):
+const RAIN_REAL = 0.27;      // ~ -31 LUFS: under the music, never gone
+const ROAD_MAX = 0.75;       // a car right outside is about as loud as the music
+const SPLASH_GAIN = 0.62;
+const SPLASH_PEAK = 0.38;    // seconds from the start of the splash file to its peak
 const MUSIC_LEVEL = 0.55;   // music under everything else
 const RAIN_WITH_MUSIC = 0.07; // the tracks carry their own rain; keep ours as texture only
 const FADE = 4;             // seconds
@@ -56,6 +69,57 @@ export class RainAudio {
     this.gain.gain.linearRampToValueAtTime(TRACKS.length ? RAIN_WITH_MUSIC : 0.16, ctx.currentTime + 3);
     this._plinkTimer = setInterval(() => this._plink(), 900);
     this._music();
+    this._recordings();
+  }
+
+  // ---- recordings ------------------------------------------------------------
+  _recordings() {
+    const ctx = this.ctx;
+    this.buf = {};
+    const load = (name) => fetch(`./assets/sfx/${name}.mp3`).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).then((d) => (this.buf[name] = d));
+    // heard through the window: the glass takes the top off outdoor sound
+    const glass = (f) => { const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = f; lp.Q.value = 0.5; return lp; };
+    load("rain-loop").then((b) => {
+      // the real rain takes over from the generated one
+      this.realRainFilter = glass(6500);
+      this.realRain = ctx.createGain(); this.realRain.gain.value = 0;
+      this.realRainFilter.connect(this.realRain); this.realRain.connect(this.master);
+      this._bed(b, this.realRainFilter);
+      const t = ctx.currentTime;
+      this.realRain.gain.linearRampToValueAtTime(RAIN_REAL, t + 4);
+      this.gain.gain.cancelScheduledValues(t); this.gain.gain.setValueAtTime(this.gain.gain.value, t); this.gain.gain.linearRampToValueAtTime(0, t + 4);
+      clearInterval(this._plinkTimer);
+      if (this._soft) this.soften();
+    }).catch(() => {});
+    load("wet-road-loop").then((b) => {
+      this.roadGain = ctx.createGain(); this.roadGain.gain.value = 0;
+      const lp = glass(4800);
+      this.roadPan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      lp.connect(this.roadGain);
+      if (this.roadPan) { this.roadGain.connect(this.roadPan); this.roadPan.connect(this.master); } else this.roadGain.connect(this.master);
+      this._roadSrc = new Set();
+      this._bed(b, lp, this._roadSrc);
+      if (this.hissGain) this.hissGain.gain.setTargetAtTime(0, ctx.currentTime, 0.5);     // retire the generated hiss
+    }).catch(() => {});
+    load("glass-splash").catch(() => {});
+  }
+  // an endless bed from a loop: each pass overlaps the next by a couple of seconds
+  // (equal-power), so there is never a click or gap where the file repeats
+  _bed(buf, out, track) {
+    const ctx = this.ctx, X = 2, d = buf.duration - 0.08;
+    const up = new Float32Array(32).map((_, i) => Math.sin((i / 31) * Math.PI / 2));
+    const down = up.slice().reverse();
+    const play = (t0) => {
+      const s = ctx.createBufferSource(); s.buffer = buf;
+      const g = ctx.createGain(); g.gain.value = 0;
+      g.gain.setValueCurveAtTime(up, t0, X); g.gain.setValueCurveAtTime(down, t0 + d - X, X);
+      s.connect(g); g.connect(out);
+      s.start(t0, 0.04); s.stop(t0 + d + 0.05);
+      if (track) { track.add(s); s.onended = () => track.delete(s); s.playbackRate.value = this._rate || 1; }
+      const next = t0 + d - X;
+      setTimeout(() => play(next), Math.max(0, (next - ctx.currentTime - 1.5) * 1000));
+    };
+    play(ctx.currentTime + 0.05);
   }
 
   // ---- music ---------------------------------------------------------------
@@ -87,7 +151,8 @@ export class RainAudio {
     this.trackIndex = i;
     this._fadingOut = false;
     const g = this.musicGain.gain, t = this.ctx.currentTime;
-    g.cancelScheduledValues(t); g.setValueAtTime(0, t); g.linearRampToValueAtTime(MUSIC_LEVEL, t + FADE);
+    this._trackLevel = MUSIC_LEVEL * trackGain(TRACKS[i]);
+    g.cancelScheduledValues(t); g.setValueAtTime(0, t); g.linearRampToValueAtTime(this._trackLevel, t + FADE);
     this.el.src = TRACKS[i].file;
     this.el.play().catch(() => {});
     this.onTrack?.(TRACKS[i]);
@@ -136,17 +201,46 @@ export class RainAudio {
     if (this.hissPan) { this.hissGain.connect(this.hissPan); this.hissPan.connect(this.master); } else this.hissGain.connect(this.master);
     src.start();
   }
-  traffic(level, pan = 0) {
+  traffic(level, pan = 0, doppler = 0) {
     if (!this.ctx) return;
+    const t = this.ctx.currentTime, p = Math.max(-0.8, Math.min(0.8, pan));
+    if (this.roadGain) {
+      // the recorded wet road, as loud and as far left/right as the cars actually are; the pitch
+      // rises a little as one comes toward you and drops as it goes by (doppler)
+      this.roadGain.gain.setTargetAtTime(Math.min(1, level) * ROAD_MAX, t, 0.2);
+      if (this.roadPan) this.roadPan.pan.setTargetAtTime(p, t, 0.2);
+      this._rate = 1 + Math.max(-0.05, Math.min(0.05, doppler));
+      for (const s of this._roadSrc) s.playbackRate.setTargetAtTime(this._rate, t, 0.25);
+      return;
+    }
     if (!this.hissGain) this._street();
-    const t = this.ctx.currentTime;
     this.hissGain.gain.setTargetAtTime(level * 0.09, t, 0.25);
-    if (this.hissPan) this.hissPan.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, pan)), t, 0.25);
+    if (this.hissPan) this.hissPan.pan.setTargetAtTime(p, t, 0.25);
   }
   // a car going by on the wet road: the tyres' rush builds, a slap of water hits
   // the glass, then the spray patters down over the next half second
   splash(strength = 1, pan = 0) {
-    if (!this.ctx) return;
+    if (!this.ctx) return 0;
+    const rec = this.buf?.["glass-splash"];
+    if (rec) {
+      const ctx = this.ctx, t = ctx.currentTime, k = Math.min(1.3, strength);
+      const s = ctx.createBufferSource(); s.buffer = rec;
+      const rate = 0.9 + Math.random() * 0.2;                // every splash a little different
+      s.playbackRate.value = rate;
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 7000 + Math.random() * 5000;
+      const g = ctx.createGain(); g.gain.value = SPLASH_GAIN * (0.55 + 0.45 * k);
+      const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      s.connect(lp); lp.connect(g);
+      if (p) { p.pan.value = Math.max(-0.8, Math.min(0.8, pan)); g.connect(p); p.connect(this.master); } else g.connect(this.master);
+      s.start(t);
+      // the music dips under the hit and comes back
+      if (this.musicGain && !this._fadingOut) {
+        const m = this.musicGain.gain, lvl = this._trackLevel ?? MUSIC_LEVEL, hit = t + SPLASH_PEAK / rate;
+        m.cancelScheduledValues(t); m.setValueAtTime(m.value, t);
+        m.linearRampToValueAtTime(lvl * 0.72, hit); m.linearRampToValueAtTime(lvl, hit + 1.6);
+      }
+      return SPLASH_PEAK / rate;                             // when its peak lands (the scene times the spray to it)
+    }
     if (!this._noise) this._street();
     const ctx = this.ctx, t = ctx.currentTime, k = Math.min(1.3, strength);
     const out = ctx.createGain(); out.gain.value = 1;
@@ -178,6 +272,7 @@ export class RainAudio {
       const g = ctx.createGain(); g.gain.value = 0.05 * Math.random() * k;
       s.connect(g); g.connect(bus); s.start(t1 + Math.pow(Math.random(), 1.8) * 0.6);
     }
+    return 0.14;
   }
   // ---- fireworks: the boom and crackle arrive after the light ------------------
   boom(strength = 1, pan = 0, delay = 1) {
@@ -220,7 +315,15 @@ export class RainAudio {
       s.start(t0 + Math.pow(Math.random(), 1.6) * 1.8);
     }
   }
-  soften() { if (this.rainFilter) this.rainFilter.frequency.linearRampToValueAtTime(700, this.ctx.currentTime + 8); }
+  soften() {
+    this._soft = true;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.rainFilter) this.rainFilter.frequency.linearRampToValueAtTime(700, t + 8);
+    // the real rain eases off with the picture (the drops slow at the same milestone)
+    if (this.realRainFilter) this.realRainFilter.frequency.linearRampToValueAtTime(2600, t + 8);
+    if (this.realRain) { const g = this.realRain.gain; g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(RAIN_REAL * 0.7, t + 8); }
+  }
   chime() { // the light-out bell: a fifth, soft decay
     if (!this.ctx) return;
     const ctx = this.ctx;

@@ -53,8 +53,8 @@ session = new Session({ scene, audio, hud, presence });
 session.onRearm(() => stillness.arm());
 
 // street sounds follow the traffic outside
-scene.onSplash = (xFrac, strength) => audio.splash(strength, (xFrac - 0.5) * 1.6);
-scene.events.onTraffic = (level, pan) => audio.traffic(level, pan);
+scene.onSplash = (xFrac, strength) => audio.splash(strength, (xFrac - 0.5) * 1.6);   // returns when its peak lands
+scene.events.onTraffic = (level, pan, doppler) => audio.traffic(level, pan, doppler);
 scene.events.fireworks.onBoom = (strength, pan, delay) => audio.boom(strength, pan, delay);
 scene.events.fireworks.onCrackle = (count, pan, delay) => audio.crackle(count, pan, delay);
 

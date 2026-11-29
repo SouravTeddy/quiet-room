@@ -530,7 +530,7 @@ export class StreetEvents {
     this.sweep.k *= Math.pow(0.07, dt);   // the lit spray lingers a moment as the car goes
     this.wash.multiplyScalar(Math.pow(0.002, dt));
     const cam = this.camera.position;
-    let hiss = 0, hissPan = 0;
+    let hiss = 0, hissPan = 0, hissDop = 0;
 
     // current position + heading of every car (for car-following)
     for (const v of this.vehicles) this._locate(v);
@@ -628,9 +628,11 @@ export class StreetEvents {
       // passing the window: tyre hiss, and spray thrown onto the glass
       {
         const along = cam.z - p.y, side = p.x - cam.x;
-        const closeness = Math.max(0, 1 - Math.hypot(along * 0.6, side) / 14) * Math.min(1, v.v / 9);
+        // (behind the window the sound falls away faster: the wall is in the way, and the car is leaving)
+        const closeness = Math.max(0, 1 - Math.hypot(along * (along < 0 ? 1.5 : 0.6), side) / 14) * Math.min(1, v.v / 7);
         hiss += closeness;
         hissPan += closeness * Math.max(-1, Math.min(1, side / 6));
+        hissDop += closeness * v.v * face;                       // + coming toward you, - going away
         // splash as it comes alongside (inbound) or as it pulls out beside you (outbound)
         if (!v.splashed && along > -1 && along < 3.5 && Math.abs(side) < 6.5 && v.v > 2.0) {
           v.splashed = true;
@@ -646,7 +648,8 @@ export class StreetEvents {
       keep.push(v);
     }
     this.vehicles = keep;
-    this.onTraffic?.(Math.min(1, hiss), hiss > 0 ? hissPan / hiss : 0);
+    // doppler: ~4% pitch at the street's speeds (a little more than physics, so it can be heard)
+    this.onTraffic?.(Math.min(1, hiss), hiss > 0 ? hissPan / hiss : 0, hiss > 0 ? (hissDop / hiss) * 0.006 : 0);
     this.fireworks.update(dt);
     const f = this.fireworks.flash;
     this.wash.r = Math.max(this.wash.r, f[0]); this.wash.g = Math.max(this.wash.g, f[1]); this.wash.b = Math.max(this.wash.b, f[2]);

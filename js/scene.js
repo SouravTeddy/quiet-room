@@ -373,11 +373,16 @@ export class RainScene {
     this.events = new StreetEvents(this.world, this.camera);
     this.onSplash = null;   // audio hook, set by main
     this.events.onSplash = (xFrac, strength, dir) => {
-      this.rain.splash(xFrac, strength, dir);
-      // the passing car's own lights catch the spray as it lands
-      const sw = this.events.sweep;
-      sw.x = xFrac; sw.w = 0.24; sw.k = Math.max(sw.k, 1.1 * strength);
-      this.onSplash?.(xFrac, strength);
+      // the sound starts now; the spray lands on the glass when the sound peaks
+      const peak = this.onSplash?.(xFrac, strength) || 0;
+      const land = () => {
+        this.rain.splash(xFrac, strength, dir);
+        // the passing car's own lights catch the spray as it lands
+        const sw = this.events.sweep;
+        sw.x = xFrac; sw.w = 0.24; sw.k = Math.max(sw.k, 1.1 * strength);
+      };
+      const VIS_PEAK = 0.16;          // the spray's own build-up on the glass (raindrops.js bursts)
+      if (peak > VIS_PEAK) setTimeout(land, (peak - VIS_PEAK) * 1000); else land();
     };
 
     // the sitters

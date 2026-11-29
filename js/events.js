@@ -94,6 +94,7 @@ const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a
 // ---- routes: polylines in the road plane (x, z) with rounded corners ---------------
 function route(...pts) {
   const out = [];
+  const corners = [];   // [first index, last index, side (+1 right, -1 left)]
   const push = (x, z) => { const p = new THREE.Vector2(x, z); if (!out.length || out[out.length - 1].distanceTo(p) > 1e-4) out.push(p); };
   for (let i = 0; i < pts.length - 1; i++) {
     const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
@@ -106,10 +107,14 @@ function route(...pts) {
       const [cx, cz] = pts[i + 2];
       const l2 = Math.hypot(cx - bx, cz - bz), vx = (cx - bx) / l2, vz = (cz - bz) / l2;
       const p0 = [bx - ux * TURN_R, bz - uz * TURN_R], p2 = [bx + vx * TURN_R, bz + vz * TURN_R];
+      const c0 = out.length;
+      // which way: (driving direction x new direction) in the road plane; > 0 is a right turn
+      const turnSide = ux * vz - uz * vx > 0 ? 1 : -1;
       for (let t = 0.02; t < 1; t += 0.02) {
         const a = (1 - t) * (1 - t), b = 2 * (1 - t) * t, c = t * t;
         push(a * p0[0] + b * bx + c * p2[0], a * p0[1] + b * bz + c * p2[1]);
       }
+      corners.push([c0, out.length - 1, turnSide]);
     }
   }
   const n = out.length;
@@ -148,7 +153,9 @@ function route(...pts) {
     }
   }
   stops.sort((a, b) => a.s - b.s);
-  return { pts: out, acc, length: acc[n - 1], vmaxCurve, stops };
+  // indicate from ~35 m before the corner (or as soon as the car appears) until it's round
+  const turns = corners.map(([a, b, side]) => ({ s0: acc[a] - 35, s1: acc[b] + 1.5, side }));
+  return { pts: out, acc, length: acc[n - 1], vmaxCurve, stops, turns };
 }
 
 function makeRoute(name, d) {
@@ -188,6 +195,7 @@ const flipTurns = () => { for (const c of DECK) if (!["toward", "away"].includes
 
 const HEAD = [2.6, 2.45, 2.15], TAIL = [1.9, 0.22, 0.16];   // HDR: headlights outshine everything else
 const POLICE_RED = [1.7, 0.14, 0.12], POLICE_BLUE = [0.25, 0.45, 1.9];
+const INDICATOR = [2.6, 1.25, 0.06];
 const SIG = { red: [2.2, 0.12, 0.08], amber: [2.2, 1.1, 0.1], green: [0.15, 2.0, 0.9] };
 
 export class StreetEvents {
@@ -226,10 +234,10 @@ export class StreetEvents {
   }
   _drop(s) { this.world.remove(s); s.material.dispose(); }
   _lamp(color, size) { return { s: this._sprite(color, size), r: this._sprite(color, size) }; }
-  _placeLamp(L, x, y, z, opacity, size) {
+  _placeLamp(L, x, y, z, opacity, size, refl = 0.32) {
     L.s.position.set(x, y, z); L.s.material.opacity = opacity; L.s.scale.setScalar(size);
     L.r.position.set(x, 2 * ROAD_Y - y + 0.25, z);
-    L.r.material.opacity = opacity * 0.32;
+    L.r.material.opacity = Math.min(1, opacity * refl);
     L.r.scale.set(size * 0.8, size * 2.6, 1);       // wet asphalt stretches reflections down
   }
   _dropLamp(L) { this._drop(L.s); this._drop(L.r); }
@@ -322,6 +330,17 @@ export class StreetEvents {
       path, name, s: 0, v: vmax * 0.8, vmax, police: !!opts.police, stopI: 0, amber: {},
       heads: [this._lamp(HEAD, 1), this._lamp(HEAD, 1)],
       tails: [this._lamp(TAIL, 1), this._lamp(TAIL, 1)],
+      blink: [this._lamp(INDICATOR, 0.5), this._lamp(INDICATOR, 0.5)],     // front + rear indicator, whichever side
+      blinkPhase: rnd(),
+      // headlights: some on main beam, most dipped; a few switch while you watch
+      ...(() => {
+        const high = rnd() < 0.4;
+        const r = rnd();
+        // a main-beam driver dips as they near you (courtesy), or someone flicks to main beam on the open street
+        const sw = high ? (r < 0.45 ? { dipAt: rand(16, 34) } : r < 0.6 ? { flipAt: rand(1.5, 7) } : {})
+                        : (r < 0.18 ? { flipAt: rand(1.5, 7) } : {});
+        return { beam: high ? 1 : 0, beamTo: high ? 1 : 0, ...sw };
+      })(),
       splashed: false, t: 0, braking: false, pos: path.pts[0].clone(), dir: new THREE.Vector2(1, 0), born: ++this._born,
     };
     if (v.police) { v.vmax *= 0.85; v.bar = [this._lamp(POLICE_RED, 1), this._lamp(POLICE_BLUE, 1)]; }
@@ -504,15 +523,33 @@ export class StreetEvents {
       const edge = Math.min(1, v.s / 3 + (v.parked != null ? 1 : 0), (v.path.length - v.s) / 3 + (v.parked != null ? 1 : 0), v.t / 0.5)
         * smooth(1.0, 4.5, cam.z - p.y);                               // gone once it's beside / behind you
 
-      const headO = (0.12 + 0.88 * Math.pow(smooth(-0.35, 1, face), 1.4)) * edge;
-      const headS = 0.75 + 1.7 * Math.max(0, face) * (0.3 + near);
+      // beams: main beam glares straight at you; dipped is aimed down at the road,
+      // so it looks smaller and softer, while the wet road under it shines brighter
+      if (v.flipAt != null && v.t > v.flipAt && edge > 0.9) { v.beamTo = 1 - v.beamTo; v.flipAt = null; }
+      if (v.dipAt != null && face > 0.5 && dist < v.dipAt) { v.beamTo = 0; v.dipAt = null; }
+      v.beam += Math.max(-dt * 9, Math.min(dt * 9, v.beamTo - v.beam));     // a lamp switches in ~0.1 s
+      const hb = v.beam;
+      const headO = (0.12 + 0.88 * Math.pow(smooth(-0.35, 1, face), 1.4)) * edge * (0.62 + 0.38 * hb);
+      const headS = (0.75 + 1.7 * Math.max(0, face) * (0.3 + near)) * (0.62 + 0.38 * hb);
+      const headR = 0.32 + 0.4 * (1 - hb);
       const brake = v.braking ? 0.45 : 0;
       const tailO = Math.min(1, (0.22 + 0.7 * smooth(0, 1, -face) + brake)) * edge * 0.85;
       const tailS = 0.6 + 0.5 * Math.max(0, -face) + brake * 0.6;
       for (const [k, side] of [[0, -1], [1, 1]]) {
         const ox = sx * side * 0.78, oz = sz * side * 0.78;
-        this._placeLamp(v.heads[k], p.x + dx * 1.9 + ox, LIGHT_Y, p.y + dz * 1.9 + oz, headO, headS);
+        this._placeLamp(v.heads[k], p.x + dx * 1.9 + ox, LIGHT_Y, p.y + dz * 1.9 + oz, headO, headS, headR);
         this._placeLamp(v.tails[k], p.x - dx * 1.9 + ox, LIGHT_Y + 0.05, p.y - dz * 1.9 + oz, tailO, tailS);
+      }
+      // turn indicator: blinks ~1.5 times a second on the side it's turning to
+      {
+        const T = v.path.turns.find((u) => v.s > u.s0 && v.s < u.s1);
+        const on = T && v.parked == null && ((v.t * 1.5 + v.blinkPhase) % 1) < 0.5;
+        const side = T ? T.side : 1;
+        const ox = sx * side * 1.12, oz = sz * side * 1.12;   // outer corner, clear of the headlamp
+        const fO = on ? (0.15 + 0.85 * smooth(-0.4, 0.8, face)) * edge : 0;
+        const rO = on ? (0.15 + 0.85 * smooth(-0.4, 0.8, -face)) * edge : 0;
+        this._placeLamp(v.blink[0], p.x + dx * 2.0 + ox, LIGHT_Y + 0.02, p.y + dz * 2.0 + oz, fO, 0.95 + 0.7 * near, 0.45);
+        this._placeLamp(v.blink[1], p.x - dx * 2.0 + ox, LIGHT_Y + 0.08, p.y - dz * 2.0 + oz, rO, 0.85 + 0.6 * near, 0.45);
       }
       if (v.bar) {
         const ph = (v.t * 2.4) % 2;
@@ -529,7 +566,7 @@ export class StreetEvents {
       // headlight glare on the window when a car faces you (also while waiting at the red)
       if (face > 0.2) {
         this._v.set(p.x + dx * 1.9, LIGHT_Y, p.y + dz * 1.9).project(this.camera);
-        const k = Math.pow(face, 3) * near * 1.5 * edge;
+        const k = Math.pow(face, 3) * near * 1.5 * edge * (0.3 + 0.7 * hb);
         if (k > this.sweep.k) { this.sweep.k = k; this.sweep.x = this._v.x * 0.5 + 0.5; this.sweep.w = 0.08 + near * 0.3; }
       }
 
@@ -561,7 +598,7 @@ export class StreetEvents {
   }
 
   _retire(v) {
-    for (const L of [...v.heads, ...v.tails, ...(v.bar || [])]) this._dropLamp(L);
+    for (const L of [...v.heads, ...v.tails, ...v.blink, ...(v.bar || [])]) this._dropLamp(L);
   }
 
   // ---- fireworks (unchanged look) -------------------------------------------------

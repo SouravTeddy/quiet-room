@@ -170,21 +170,47 @@ export class Raindrops {
   //    part of the window is clearer, cut through with running streaks
   splash(xFrac = 0.5, strength = 1, dir = 1) {
     if (!this.bursts) this.bursts = [];
-    if (this.bursts.length > 3) return;
-    const k = Math.min(1.3, strength);
-    this.bursts.push({
-      cx: xFrac * this.vw, dir: dir || 1, k,
-      t: 0, dur: rand(0.28, 0.42) * (0.8 + 0.3 * k),       // how long the car takes to go by
-      width: this.vw * rand(0.32, 0.46) * (0.7 + 0.3 * k),  // how far along the glass the spray reaches
-      height: rand(0.45, 0.68) * (0.65 + 0.35 * k),         // how high up the fan reaches (fraction of glass)
-      budget: Math.round((this.lite ? 150 : 300) * k),       // drops it will leave
-      mist: Math.round((this.lite ? 900 : 2200) * k),
-      left: 1,
-    });
+    if (this.bursts.length > 4) return;
+    const k = Math.min(1.3, strength) * rand(0.75, 1.2);
+    // no two splashes alike: each one is 1-3 plumes (front wheel, rear wheel, a
+    // puddle), every plume with its own spot, timing, reach, lean and water mix
+    const plumes = Math.random() < 0.25 ? 1 : Math.random() < 0.7 ? 2 : 3;
+    const puddle = Math.random() < 0.35;                 // hit a puddle: much more water, a real sheet
+    let delay = 0;
+    for (let i = 0; i < plumes; i++) {
+      const main = i === 0;
+      const pk = k * (main ? 1 : rand(0.35, 0.85)) * (puddle && main ? 1.35 : 1);
+      this.bursts.push({
+        cx: (xFrac + rand(-0.08, 0.08) + (main ? 0 : dir * rand(0.05, 0.2))) * this.vw,
+        dir: dir || 1, k: pk, wait: delay,
+        t: 0, dur: rand(0.2, 0.5) * (0.8 + 0.3 * pk),
+        width: this.vw * rand(0.2, 0.5) * (0.7 + 0.3 * pk),
+        height: rand(0.3, 0.75) * (0.65 + 0.35 * pk),
+        lean: rand(-0.35, 0.35) + dir * rand(0, 0.25),     // the fan tilts with the throw
+        tight: rand(0.25, 0.85),                           // narrow jet ... broad fan
+        sheet: (puddle && main) ? rand(0.22, 0.34) : rand(0.06, 0.2),
+        coarse: rand(0.6, 1.4),                            // mostly fine ... mostly big drops
+        budget: Math.round((this.lite ? 150 : 300) * pk * rand(0.6, 1.3)),
+        mist: Math.round((this.lite ? 900 : 2200) * pk * rand(0.4, 1.4)),
+        clumps: Array.from({ length: 2 + ((Math.random() * 4) | 0) }, () => [rand(-1, 1), rand(0.3, 1)]),
+      });
+      delay += rand(0.06, 0.22);
+    }
+  }
+
+  // where across the fan a bit of water lands: clumpy (water leaves a tyre in
+  // ropes and sheets, not evenly), narrow or broad depending on the plume
+  _across(b) {
+    if (Math.random() < 0.6) {
+      const [c, w] = b.clumps[(Math.random() * b.clumps.length) | 0];
+      return Math.max(-1, Math.min(1, c + (Math.random() * 2 - 1) * 0.25 * w));
+    }
+    return (Math.random() * 2 - 1) * (0.4 + 0.6 * b.tight);
   }
 
   _burst(b, ts, dt) {
     const o = this.opts;
+    if (b.wait > 0) { b.wait -= dt; return false; }
     const p0 = b.t / b.dur;
     b.t += dt;
     const p1 = Math.min(1, b.t / b.dur);
@@ -200,25 +226,25 @@ export class Raindrops {
     const g = this.dctx;
     g.globalCompositeOperation = "source-over";
     for (let i = 0; i < mist; i++) {
-      const u = (Math.random() * 2 - 1);                       // position across the fan
+      const u = this._across(b);                               // position across the fan
       const x = front + u * b.width * 0.35 - b.dir * Math.random() * b.width * 0.15;
-      const reach = b.height * (1 - 0.55 * u * u);
+      const reach = b.height * (1 - 0.55 * u * u) * (1 + b.lean * u);
       const y = V_H * (1.0 - Math.pow(Math.random(), 1.8) * reach);
-      const r = randPow(1.1, 4.2, 2.0);
+      const r = randPow(1.1, 4.2 * b.coarse, 2.0);
       const spr = this.sprites[1 + ((Math.random() * 4) | 0)];
       g.drawImage(spr, (x - r) * s, (y - r) * s, r * 2 * s, r * 2 * s);
     }
 
     // drops: medium ones land at an angle and squash sideways; low ones form a sheet
     for (let i = 0; i < drops; i++) {
-      const u = (Math.random() * 2 - 1);
-      const reach = b.height * (1 - 0.5 * u * u);
+      const u = this._across(b);
+      const reach = b.height * (1 - 0.5 * u * u) * (1 + b.lean * u);
       const h = Math.pow(Math.random(), 1.6) * reach;           // 0 = bottom of the glass
       const x = front + u * b.width * 0.3;
       const y = V_H * (0.985 - h);
-      const low = h < 0.22;
+      const low = h < b.sheet;
       // heavier water lower down (more of it, bigger drops)
-      const r = low ? rand(o.minR * 0.9, o.maxR * 1.05) : randPow(o.minR * 0.45, o.maxR * 0.85, 2.2) * (1 - h * 0.6);
+      const r = low ? rand(o.minR * 0.9, o.maxR * 1.05) : randPow(o.minR * 0.45, o.maxR * 0.85, 2.6 / b.coarse) * (1 - h * 0.6);
       this._newDrop({
         x, y, r,
         // the sheet runs at once; higher drops mostly stick, some slide

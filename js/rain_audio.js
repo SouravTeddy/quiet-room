@@ -25,12 +25,13 @@ const trackGain = (t) => Math.min(1.6, Math.pow(10, (MUSIC_LUFS - (t.lufs ?? MUS
 // Levels relative to the music (which sits at about -23 LUFS):
 // The mix (a calm rainy evening): music soft in the background, the rain just under it,
 // a passing car rising a little above both, the splash the brief loudest moment.
-const RAIN_REAL = 0.3;       // just under the music
+const RAIN_REAL = 0.162;     // tuned by ear (was 0.3 x 54%)
 const ROAD_MAX = 0.23;       // a car right outside: a few dB above the music, never drowning its splash
-const SPLASH_GAIN = 0.52;    // the splash: the brief loudest moment
+const SPLASH_GAIN = 0.2;     // tuned by ear (0.88 x 23%, -12.8 dB)
 const SPLASH_PEAK = 0.6;     // seconds from the start of the splash file to its peak (it builds, hits, then decays ~1 s)
-const MUSIC_LEVEL = 0.3;    // soft, in the background (~ -28 LUFS)
-const RAIN_WITH_MUSIC = 0.07; // the tracks carry their own rain; keep ours as texture only
+const MUSIC_LEVEL = 0.138;  // tuned by ear (was 0.3 x 46%): soft, in the background
+const RAIN_WITH_MUSIC = 0.038; // (generated rain, only until the recording loads) matched to RAIN_REAL
+const FIREWORKS_GAIN = 1.33; // tuned by ear
 const FADE = 4;             // seconds
 
 export class RainAudio {
@@ -38,12 +39,12 @@ export class RainAudio {
     this.ctx = null; this.started = false; this.muted = localStorage.getItem("qr-muted") === "1";
     // mixer: a multiplier per sound on top of the balanced defaults (1 = as designed)
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem("qr-mix") || "{}"); } catch {}
+    try { saved = JSON.parse(localStorage.getItem("qr-mix-v3") || "{}"); localStorage.removeItem("qr-mix"); localStorage.removeItem("qr-mix-v2"); } catch {}
     this.mix = Object.fromEntries(MIX_KEYS.map((k) => [k, typeof saved[k] === "number" ? saved[k] : 1]));
   }
   setMix(key, value) {
     this.mix[key] = value;
-    localStorage.setItem("qr-mix", JSON.stringify(this.mix));
+    localStorage.setItem("qr-mix-v3", JSON.stringify(this.mix));
     if (this.bus?.[key]) this.bus[key].gain.setTargetAtTime(value, this.ctx.currentTime, 0.05);
   }
   start() {
@@ -297,7 +298,7 @@ export class RainAudio {
     if (!this.ctx) return;
     if (!this._noise) this._street();
     const ctx = this.ctx, t = ctx.currentTime + delay;
-    const out = ctx.createGain(); out.gain.value = 1;
+    const out = ctx.createGain(); out.gain.value = FIREWORKS_GAIN;
     const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
     if (p) { p.pan.value = Math.max(-0.7, Math.min(0.7, pan)); out.connect(p); p.connect(this.bus.fireworks); } else out.connect(this.bus.fireworks);
     // a deep thud...
@@ -326,7 +327,7 @@ export class RainAudio {
     const n = Math.min(90, count), t0 = ctx.currentTime + delay;
     for (let i = 0; i < n; i++) {
       const s = ctx.createBufferSource(); s.buffer = this._click; s.playbackRate.value = 0.6 + Math.random() * 0.9;
-      const g = ctx.createGain(); g.gain.value = 0.05 * (0.4 + Math.random() * 0.6);
+      const g = ctx.createGain(); g.gain.value = 0.05 * FIREWORKS_GAIN * (0.4 + Math.random() * 0.6);
       const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
       s.connect(g);
       if (p) { p.pan.value = Math.max(-1, Math.min(1, pan + (Math.random() - 0.5) * 0.5)); g.connect(p); p.connect(this._crackleBus); } else g.connect(this._crackleBus);

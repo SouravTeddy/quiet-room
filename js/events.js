@@ -464,7 +464,7 @@ export class StreetEvents {
 
     this._dt = dt;
     this._updateSignals(now);
-    this.sweep.k *= Math.pow(0.03, dt);
+    this.sweep.k *= Math.pow(0.07, dt);   // the lit spray lingers a moment as the car goes
     this.wash.multiplyScalar(Math.pow(0.002, dt));
     const cam = this.camera.position;
     let hiss = 0, hissPan = 0;

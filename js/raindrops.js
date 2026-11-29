@@ -157,36 +157,89 @@ export class Raindrops {
     this.mctx.globalAlpha = 1;
   }
 
-  // Spray from a car passing close: a burst of drops across the lower part of the
-  // glass, thrown in the direction the car is moving, plus a fine mist of droplets.
-  // From then on they behave like any other rain: sit, merge, slide.
+  // Spray from a car passing close. Real spray isn't one instant blob: a tyre throws
+  // a fan of water up off the road, and as the car goes by that fan sweeps along
+  // the glass for a fraction of a second. So a splash is a short *burst*:
+  //  - its front travels across the glass in the car's direction
+  //  - water lands as a fan: densest and heaviest low down, thinning with height,
+  //    and lower toward the edges of the fan
+  //  - fine mist (hundreds of tiny beads), medium drops that land at an angle and
+  //    squash sideways before settling, and at the bottom a sheet of big drops
+  //    that melt together and run straight down in rivulets
+  //  - where the sheet hits, it rinses the fog off the glass, so for a while that
+  //    part of the window is clearer, cut through with running streaks
   splash(xFrac = 0.5, strength = 1, dir = 1) {
+    if (!this.bursts) this.bursts = [];
+    if (this.bursts.length > 3) return;
+    const k = Math.min(1.3, strength);
+    this.bursts.push({
+      cx: xFrac * this.vw, dir: dir || 1, k,
+      t: 0, dur: rand(0.28, 0.42) * (0.8 + 0.3 * k),       // how long the car takes to go by
+      width: this.vw * rand(0.32, 0.46) * (0.7 + 0.3 * k),  // how far along the glass the spray reaches
+      height: rand(0.45, 0.68) * (0.65 + 0.35 * k),         // how high up the fan reaches (fraction of glass)
+      budget: Math.round((this.lite ? 150 : 300) * k),       // drops it will leave
+      mist: Math.round((this.lite ? 900 : 2200) * k),
+      left: 1,
+    });
+  }
+
+  _burst(b, ts, dt) {
     const o = this.opts;
-    const cx = xFrac * this.vw;
-    const n = Math.round((this.lite ? 45 : 85) * strength);
-    for (let i = 0; i < n; i++) {
-      // spread wider downstream of the car
-      const spread = (Math.random() * 2 - 1) * this.vw * 0.22 + dir * Math.random() * this.vw * 0.12;
-      const y = V_H * (1.02 - Math.pow(Math.random(), 1.4) * 0.5);       // thrown up from below: dense at the bottom
-      const r = randPow(o.minR * 0.6, o.maxR * 1.0, 1.7);
-      this._newDrop({
-        x: cx + spread, y, r,
-        momentum: Math.random() < 0.25 ? rand(0, 2.5) : 0,
-        momentumX: dir * rand(0, 1.5),
-        spreadX: rand(0.6, 1.6), spreadY: rand(0.6, 1.4),
-      });
-    }
-    // fine spray
+    const p0 = b.t / b.dur;
+    b.t += dt;
+    const p1 = Math.min(1, b.t / b.dur);
+    // the spray swells as the wheel comes alongside, then falls away: sin² over the pass
+    const share = (p) => (p - Math.sin(2 * Math.PI * p) / (2 * Math.PI));   // ∫ sin²(πp)·2 dp, 0..1
+    const frac = share(p1) - share(p0);
+    const front = b.cx + b.dir * (p1 - 0.45) * b.width;
+    const drops = Math.round(b.budget * frac + (Math.random() < (b.budget * frac) % 1 ? 1 : 0));
+    const mist = Math.round(b.mist * frac);
+    const s = this.s;
+
+    // fine mist: tiny beads everywhere the fan reaches
     const g = this.dctx;
     g.globalCompositeOperation = "source-over";
-    const m = Math.round((this.lite ? 260 : 520) * strength);
-    for (let i = 0; i < m; i++) {
-      const x = cx + (Math.random() * 2 - 1) * this.vw * 0.3 + dir * Math.random() * this.vw * 0.1;
-      const y = V_H * (1 - Math.pow(Math.random(), 1.3) * 0.6);
-      const r = randPow(1.2, 3.2, 2);
-      const spr = this.sprites[1 + ((Math.random() * 3) | 0)];
-      g.drawImage(spr, (x - r) * this.s, (y - r) * this.s, r * 2 * this.s, r * 2 * this.s);
+    for (let i = 0; i < mist; i++) {
+      const u = (Math.random() * 2 - 1);                       // position across the fan
+      const x = front + u * b.width * 0.35 - b.dir * Math.random() * b.width * 0.15;
+      const reach = b.height * (1 - 0.55 * u * u);
+      const y = V_H * (1.0 - Math.pow(Math.random(), 1.8) * reach);
+      const r = randPow(1.1, 4.2, 2.0);
+      const spr = this.sprites[1 + ((Math.random() * 4) | 0)];
+      g.drawImage(spr, (x - r) * s, (y - r) * s, r * 2 * s, r * 2 * s);
     }
+
+    // drops: medium ones land at an angle and squash sideways; low ones form a sheet
+    for (let i = 0; i < drops; i++) {
+      const u = (Math.random() * 2 - 1);
+      const reach = b.height * (1 - 0.5 * u * u);
+      const h = Math.pow(Math.random(), 1.6) * reach;           // 0 = bottom of the glass
+      const x = front + u * b.width * 0.3;
+      const y = V_H * (0.985 - h);
+      const low = h < 0.22;
+      // heavier water lower down (more of it, bigger drops)
+      const r = low ? rand(o.minR * 0.9, o.maxR * 1.05) : randPow(o.minR * 0.45, o.maxR * 0.85, 2.2) * (1 - h * 0.6);
+      this._newDrop({
+        x, y, r,
+        // the sheet runs at once; higher drops mostly stick, some slide
+        momentum: low ? (Math.random() < 0.5 ? rand(0.6, 2.2) : 0) : (Math.random() < 0.15 ? rand(0.3, 1.5) : 0),
+        momentumX: b.dir * rand(0.5, 3.0) * (1 - h),          // still carrying the car's direction
+        spreadX: rand(0.3, 1.1) * (1 - h * 0.5),                 // splat: squashed flat on impact
+        spreadY: rand(0.1, 0.6),
+        // freshly landed spray sits as a dense film for a moment (overlapping drops
+        // melt together in the shader) before it gathers into bigger drops
+        hold: rand(0.8, 3.0),
+      });
+    }
+
+    // the sheet rinses the fog off the lower glass as it lands
+    const mx = this.mctx;
+    mx.globalCompositeOperation = "destination-out";
+    mx.globalAlpha = Math.min(1, 0.55 * frac * 4) * b.k;
+    const bw = b.width * 0.55 * s, bh = V_H * b.height * 0.75 * s;
+    mx.drawImage(this.brush, front * s - bw / 2, (V_H * 1.05) * s - bh, bw, bh * 1.4);
+    mx.globalAlpha = 1;
+    return p1 >= 1;
   }
 
   update(dt, draw = true) {
@@ -195,6 +248,7 @@ export class Raindrops {
     this._fogUp(ts);
     this._spawnDroplets(ts);
     this._spawnRain(ts);
+    if (this.bursts?.length) this.bursts = this.bursts.filter((b) => !this._burst(b, ts, dt));
 
     // spatial grid for merging
     const cell = o.maxR * 2;
@@ -214,7 +268,7 @@ export class Raindrops {
       // gravity: bigger drops are more likely to start sliding
       if (chance((d.r - o.minR) * (0.1 / (o.maxR - o.minR)) * ts)) d.momentum += rand(0, (d.r / o.maxR) * 4);
       // small resting drops slowly evaporate
-      if (d.r <= o.minR && chance(0.05 * ts)) d.shrink += 0.01;
+      if (d.r <= o.minR && !(d.hold > 0) && chance(0.05 * ts)) d.shrink += 0.004;
       d.r -= d.shrink * ts;
       if (d.r <= 0) { d.killed = true; continue; }
 
@@ -249,6 +303,7 @@ export class Raindrops {
             if (d2 === d || d2.killed || d.killed) continue;
             if (d.r <= d2.r) continue;
             if (d.parent === d2 || d2.parent === d) continue;
+            if (d.hold > 0 && d2.hold > 0) continue;
             const dx = d2.x - d.x, dy = d2.y - d.y;
             const dist = Math.sqrt(dx * dx + dy * dy);
             if (dist < (d.r + d2.r) * (o.collisionRadius + d.momentum * o.collisionRadiusIncrease * ts)) {
@@ -266,6 +321,7 @@ export class Raindrops {
       if (d.momentum < 0) d.momentum = 0;
       d.momentumX *= Math.pow(0.7, ts);
       d.isNew = false;
+      if (d.hold > 0) { d.hold -= dt; if (d.hold <= 0) d.isNew = true; }   // then let it gather
 
       if (moved) this._wipe(d);
     }

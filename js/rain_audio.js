@@ -141,19 +141,41 @@ export class RainAudio {
     this.hissGain.gain.setTargetAtTime(level * 0.09, t, 0.25);
     if (this.hissPan) this.hissPan.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, pan)), t, 0.25);
   }
-  // water thrown at the glass
+  // a car going by on the wet road: the tyres' rush builds, a slap of water hits
+  // the glass, then the spray patters down over the next half second
   splash(strength = 1, pan = 0) {
     if (!this.ctx) return;
     if (!this._noise) this._street();
-    const ctx = this.ctx, t = ctx.currentTime;
-    const src = ctx.createBufferSource(); src.buffer = this._noise;
-    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.setValueAtTime(3200, t); lp.frequency.exponentialRampToValueAtTime(700, t + 0.7);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.11 * strength, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    const ctx = this.ctx, t = ctx.currentTime, k = Math.min(1.3, strength);
+    const out = ctx.createGain(); out.gain.value = 1;
     const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    src.connect(lp); lp.connect(g);
-    if (p) { p.pan.value = Math.max(-0.8, Math.min(0.8, pan)); g.connect(p); p.connect(this.master); } else g.connect(this.master);
-    src.start(t, Math.random()); src.stop(t + 1);
+    if (p) { p.pan.value = Math.max(-0.8, Math.min(0.8, pan)); out.connect(p); p.connect(this.master); } else out.connect(this.master);
+    // tyre rush: band of noise swelling and sweeping down in pitch as it passes (doppler)
+    const rush = ctx.createBufferSource(); rush.buffer = this._noise;
+    const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 0.7;
+    bp.frequency.setValueAtTime(1800, t); bp.frequency.exponentialRampToValueAtTime(650, t + 0.9);
+    const rg = ctx.createGain();
+    rg.gain.setValueAtTime(0.0001, t); rg.gain.exponentialRampToValueAtTime(0.08 * k, t + 0.22); rg.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+    rush.connect(bp); bp.connect(rg); rg.connect(out); rush.start(t, Math.random()); rush.stop(t + 1.2);
+    // the slap of water on glass: bright, fast
+    const slap = ctx.createBufferSource(); slap.buffer = this._noise;
+    const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 1400;
+    const sg = ctx.createGain(); const t1 = t + 0.12;
+    sg.gain.setValueAtTime(0.0001, t1); sg.gain.exponentialRampToValueAtTime(0.09 * k, t1 + 0.02); sg.gain.exponentialRampToValueAtTime(0.0001, t1 + 0.35);
+    slap.connect(hp); hp.connect(sg); sg.connect(out); slap.start(t1, Math.random()); slap.stop(t1 + 0.4);
+    // patter: drops landing after the sheet
+    if (!this._drip) {
+      const len = Math.round(ctx.sampleRate * 0.01), b = ctx.createBuffer(1, len, ctx.sampleRate), d = b.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.0012));
+      this._drip = b;
+    }
+    const bus = ctx.createBiquadFilter(); bus.type = "bandpass"; bus.frequency.value = 3200; bus.Q.value = 0.6; bus.connect(out);
+    const n = Math.round(26 * k);
+    for (let i = 0; i < n; i++) {
+      const s = ctx.createBufferSource(); s.buffer = this._drip; s.playbackRate.value = 0.7 + Math.random() * 0.8;
+      const g = ctx.createGain(); g.gain.value = 0.05 * Math.random() * k;
+      s.connect(g); g.connect(bus); s.start(t1 + Math.pow(Math.random(), 1.8) * 0.6);
+    }
   }
   // ---- fireworks: the boom and crackle arrive after the light ------------------
   boom(strength = 1, pan = 0, delay = 1) {

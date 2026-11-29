@@ -15,6 +15,7 @@ import * as THREE from "three";
 import { CONFIG } from "./config.js";
 import { Raindrops } from "./raindrops.js";
 import { StreetEvents, ROAD_Y, CAM_X, CAM_Z } from "./events.js";
+import { LAMPS, LAMP_H, LAMP_COLOR } from "./lamps.js";
 
 THREE.ColorManagement.enabled = false;
 
@@ -70,7 +71,7 @@ void main() {
 const COMPOSITE_FRAG = /* glsl */`
 uniform sampler2D tSharp, tBlur, tWater, tMist;
 uniform vec2 res;
-uniform float time, bright, lamp, refr, dbg;
+uniform float time, bright, lamp, refr, dbg, focus;
 uniform vec3 sweep;   // car glare across the window: x (uv), width, strength
 uniform vec3 wash;    // coloured light on the glass (police lights, fireworks)
 uniform vec2 lampPos;
@@ -106,10 +107,12 @@ void main() {
        + vec3(0.62, 0.72, 0.92) * specSky * 0.18;
 
   // the glass between drops: blurred city behind a breath of mist
-  vec3 blur = texture2D(tBlur, uv).rgb;
+  // (when something is happening outside, your eyes focus through the glass onto the street)
+  vec3 blurT = texture2D(tBlur, uv).rgb;
+  vec3 blur = mix(blurT, mix(texture2D(tSharp, uv).rgb, blurT, 0.22), focus);
   float mist = texture2D(tMist, uv).a;
   vec3 fog = vec3(0.06, 0.072, 0.11);
-  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42);
+  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42 * (1.0 - focus * 0.35));
 
   // light from outside reaching the glass: a soft coloured wash on the fog...
   glass += wash * (0.55 + mist * 0.9);
@@ -122,7 +125,7 @@ void main() {
   vec3 col = mix(glass, seen, a);
 
   // soft bloom from the lights behind the glass
-  col += blur * (0.16 + bright * 0.26);
+  col += blurT * (0.16 + bright * 0.26);
 
   // the lamp inside the room, in front of the glass
   vec2 lp = uv - lampPos; lp.x *= aspect;
@@ -209,9 +212,26 @@ const WORLD_VERT = /* glsl */`
 varying vec3 vW;
 void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
 
+// light pools under the street lamps (shared by road, pavements and walls)
+const LAMP_GLSL = /* glsl */`
+uniform vec4 lamps[${LAMPS.length}];   // head x, z, strength, -
+vec3 lampPool(vec3 p, float spread) {
+  float k = 0.0;
+  for (int i = 0; i < ${LAMPS.length}; i++) {
+    vec3 d = p - vec3(lamps[i].x, ${(ROAD_Y + LAMP_H).toFixed(2)}, lamps[i].y);
+    // mostly by distance along the ground (walls: height counts a little)
+    float r2 = d.x * d.x + d.z * d.z + d.y * d.y * 0.04;
+    float q = 1.0 / (1.0 + r2 / spread);
+    k += lamps[i].z * q * sqrt(q);
+  }
+  return vec3(${LAMP_COLOR.join(", ")}) * max(k, 0.0);
+}`;
+const lampUniform = () => ({ lamps: { value: LAMPS.map((l) => new THREE.Vector4(l.x, l.z, l.k, 0)) } });
+
 // wet asphalt: dark, a faint centre line, sheen toward the distance (it mirrors the sky)
 const ROAD_FRAG = /* glsl */`
 varying vec3 vW;
+${LAMP_GLSL}
 float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
 void main() {
   vec3 col = vec3(0.020, 0.024, 0.036) + h(floor(vW.xz * 7.0)) * 0.006;
@@ -234,6 +254,9 @@ void main() {
               * (step(-6.3, vW.z) * step(vW.z, -0.1) + step(-21.6, vW.z) * step(vW.z, -15.4));
   float zebra = barsX * zAcross + barsZ;
   col += vec3(0.032, 0.033, 0.034) * zebra * (1.0 - far * 0.5);   // worn paint on a wet road at night
+  // pools of lamplight (wet asphalt: tight and glossy) — paint shows up inside them
+  vec3 pool = lampPool(vW, 9.0);
+  col += pool * (0.075 + 0.12 * zebra);
   col += vec3(0.10, 0.10, 0.09) * (onStreet + stopLine) * (1.0 - far * 0.6);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -241,6 +264,7 @@ void main() {
 // wet paving slabs: a little lighter than the road, joints between slabs, sheen in the distance
 const PAVE_FRAG = /* glsl */`
 varying vec3 vW;
+${LAMP_GLSL}
 float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
 void main() {
   vec2 g = vW.xz / vec2(0.9, 0.9);
@@ -251,6 +275,8 @@ void main() {
   col += vec3(0.03, 0.036, 0.055) * far;
   // kerb edge catches the light
   col += vec3(0.03) * step(abs(abs(vW.x) - 3.25), 0.06);
+  // lamplight on wet slabs: broad and bright, darker in the joints
+  col += lampPool(vW, 7.0) * 0.13 * (1.0 - joint * 0.5);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -258,6 +284,7 @@ void main() {
 const FACADE_FRAG = /* glsl */`
 uniform float time, side;
 varying vec3 vW;
+${LAMP_GLSL}
 float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
 float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void main() {
@@ -268,10 +295,12 @@ void main() {
   if (y > top) discard;
   vec3 col = vec3(0.016, 0.020, 0.034) + h1(b * 3.1) * 0.012;
   if (y > 0.2 && y < 2.0) {
-    // ground floor: shop fronts, some lit cool, some dark
-    float lit = step(0.45, h1(b * 5.7 + side));
-    vec3 shop = h1(b * 2.2) < 0.5 ? vec3(0.22, 0.34, 0.42) : vec3(0.30, 0.30, 0.34);
-    col += shop * lit * 0.55 * smoothstep(0.2, 0.6, y) * smoothstep(2.0, 1.5, y);
+    // ground floor: shop fronts, most lit (warm and cool), a few dark; a frame between panes
+    float lit = step(0.28, h1(b * 5.7 + side));
+    float hs = h1(b * 2.2);
+    vec3 shop = hs < 0.35 ? vec3(0.26, 0.38, 0.46) : hs < 0.7 ? vec3(0.46, 0.38, 0.27) : vec3(0.36, 0.36, 0.40);
+    float pane = smoothstep(0.03, 0.08, fract((vW.z + 40.0) / 3.7 * 2.0)) * smoothstep(0.97, 0.92, fract((vW.z + 40.0) / 3.7 * 2.0));
+    col += shop * lit * pane * 0.95 * smoothstep(0.25, 0.5, y) * smoothstep(2.0, 1.75, y);
   } else if (y > 2.4) {
     vec2 cell = vec2(1.15, 1.5);
     vec2 g = vec2(vW.z, y - 2.4) / cell;
@@ -282,6 +311,7 @@ void main() {
     vec3 wc = h2(id + 3.0) < 0.7 ? vec3(0.55, 0.66, 0.92) : vec3(0.45, 0.80, 0.78);
     col += wc * win * lit * (0.25 + 0.6 * h2(id + 9.0));
   }
+  col += lampPool(vW, 5.0) * 0.09 * smoothstep(8.0, 1.0, y);   // lamps wash the walls
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -321,13 +351,13 @@ export class RainScene {
 
     // your street: the road, and the buildings either side of it
     this.facadeMats = [];
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(90, 52), new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: ROAD_FRAG, depthWrite: false }));
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(90, 52), new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: ROAD_FRAG, uniforms: lampUniform(), depthWrite: false }));
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, ROAD_Y, -4);
     road.renderOrder = -2;
     this.world.add(road);
     // pavements either side (raised by a kerb), broken by the cross streets
-    const paveMat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: PAVE_FRAG });
+    const paveMat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: PAVE_FRAG, uniforms: lampUniform() });
     const kerbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.055, 0.07) });
     for (const side of [-1, 1]) {
       for (const [z0, z1] of [[22, 0], [-6.4, -15.3], [-21.7, -30]]) {
@@ -346,7 +376,7 @@ export class RainScene {
       // two runs of buildings per side, broken by the crossroads
       // (on the far side of the street they continue past the window; your own wall is on the near side)
       for (const [z0, z1] of (side > 0 ? [[22, -0.4], [-7.0, -15.9], [-21.1, -30]] : [[-7.0, -15.9], [-21.1, -30]])) {
-        const mat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: FACADE_FRAG, uniforms: { time: { value: 0 }, side: { value: side } } });
+        const mat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: FACADE_FRAG, uniforms: { time: { value: 0 }, side: { value: side }, ...lampUniform() } });
         this.facadeMats.push(mat);
         const len = z0 - z1, f = new THREE.Mesh(new THREE.PlaneGeometry(len, 20), mat);
         f.rotation.y = side * -Math.PI / 2;      // facing the street
@@ -361,14 +391,17 @@ export class RainScene {
     // each mirrored on the wet road; a few shop signs. Traffic is in events.js.
     const pts = [];   // [x, y, z, r, g, b]
     const LAMP = [0.6, 0.7, 0.9];
-    for (let z = -5; z >= -29; z -= 4.2) {
-      for (const side of [-1, 1]) {
-        const x = side * (5.2 + Math.random() * 0.3), y = ROAD_Y + 4.6;
-        const k = 0.75 + Math.random() * 0.25;
-        pts.push([x, y, z, LAMP[0] * k, LAMP[1] * k, LAMP[2] * k]);
-        // its reflection on the wet road (dimmer; smeared by the blur)
-        pts.push([x, 2 * ROAD_Y - y + 0.9, z, LAMP[0] * k * 0.35, LAMP[1] * k * 0.35, LAMP[2] * k * 0.35]);
-      }
+    // street lamps: a glowing head on a dark pole (the poles are silhouettes too)
+    const poleMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.012, 0.014, 0.02) });
+    for (const L of LAMPS) {
+      const y = ROAD_Y + LAMP_H;
+      pts.push([L.x, y, L.z, LAMP[0], LAMP[1], LAMP[2]]);
+      pts.push([L.x, 2 * ROAD_Y - y + 0.9, L.z, LAMP[0] * 0.35, LAMP[1] * 0.35, LAMP[2] * 0.35]);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, LAMP_H + 0.1, 6), poleMat);
+      pole.position.set(L.px, ROAD_Y + 0.14 + LAMP_H / 2, L.z);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(L.px - L.x) + 0.2, 0.06, 0.08), poleMat);
+      arm.position.set((L.px + L.x) / 2, y + 0.12, L.z);
+      this.world.add(pole, arm);
     }
     // lamps along the crossroads ahead and the road in front
     for (let x = -26; x <= 26; x += 5.5) {
@@ -436,7 +469,7 @@ export class RainScene {
         tSharp: { value: this.rtSharp.texture }, tBlur: { value: this.rtB.texture },
         tWater: { value: this.waterTex }, tMist: { value: this.mistTex },
         res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 }, bright: { value: 0 },
-        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 },
+        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 }, focus: { value: 0.2 },
         sweep: { value: new THREE.Vector3(0.5, 0.2, 0) }, wash: { value: new THREE.Vector3(0, 0, 0) }, lampPos: { value: new THREE.Vector2(0.1, 0.1) },
       },
     });
@@ -554,6 +587,15 @@ export class RainScene {
     const cu = this.compMat.uniforms;
     cu.time.value = t;
     cu.bright.value = this.brighten;
+    // focus: soft by default; sharpens (over a couple of seconds) while someone is out there in view
+    let watch = 0;
+    for (const p of this.events.people.list) {
+      this._fv = this._fv || new THREE.Vector3();
+      this._fv.set(p.x, ROAD_Y + 1, p.z).project(this.camera);
+      if (Math.abs(this._fv.x) < 1.05 && Math.abs(this._fv.y) < 1.1 && this._fv.z < 1) watch = 1;
+    }
+    const fT = 0.2 + 0.6 * watch;
+    cu.focus.value += (fT - cu.focus.value) * Math.min(1, dt * (fT > cu.focus.value ? 0.9 : 0.35));
     cu.lamp.value = 0.92 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.15;
     this.quad.material = this.compMat;
     r.setRenderTarget(null);

@@ -10,6 +10,8 @@ export const TRACKS = [
   { file: "./assets/music/calm-piano-with-rain.mp3", title: "calm piano with rain" },
   { file: "./assets/music/a-rainy-day.mp3", title: "a rainy day" },
   { file: "./assets/music/the-silent-blue-hour.mp3", title: "the silent blue hour" },
+  { file: "./assets/music/warm-rain.mp3", title: "warm rain" },                     // grand_project, Pixabay licence
+  { file: "./assets/music/gymnopedie-no-1.mp3", title: "gymnopédie no. 1" },         // Kevin MacLeod, CC BY 4.0 (credited in the footer)
 ];
 const MUSIC_LEVEL = 0.55;   // music under everything else
 const RAIN_WITH_MUSIC = 0.07; // the tracks carry their own rain; keep ours as texture only

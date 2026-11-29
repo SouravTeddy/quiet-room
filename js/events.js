@@ -37,7 +37,7 @@ const EDGE_X = 34;
 const TURN_R = 5.5;              // corner radius: wide enough to look like a car, not a game
 
 // physics (world units ~ metres, seconds)
-const ACCEL = 2.3, DECEL = 3.2, DECEL_HARD = 5.5, LAT_ACC = 2.4, CAR_LEN = 4.3, MIN_GAP = 2.2;
+const ACCEL = 1.5, DECEL = 3.2, DECEL_HARD = 5.5, LAT_ACC = 2.4, CAR_LEN = 4.3, MIN_GAP = 2.2;
 
 // intersections: a box each car must not enter on red
 const JUNCTIONS = [
@@ -207,10 +207,10 @@ export class StreetEvents {
     this.tex = softDot(64);
     this.vehicles = [];
     const t = performance.now() / 1000;
-    this.nextCar = t + rand(2, 5);
-    this.nextInbound = t + rand(0.5, 2);
-    this.nextPolice = t + rand(40, 100);
-    this.nextAmbulance = t + rand(90, 200);
+    this.nextCar = t + rand(5, 10);
+    this.nextInbound = t + rand(2, 6);
+    this.nextPolice = t + rand(120, 260);
+    this.nextAmbulance = t + rand(240, 480);
     this.nextFireworks = t + rand(200, 420);
     this.cycleOffset = rand(0, CYCLE_LEN);
     this.deck = [];
@@ -291,7 +291,7 @@ export class StreetEvents {
     if (kind === "car") this._car();
     else if (kind === "police") this._police();
     else if (kind === "ambulance") this._ambulance();
-    else if (["walker", "leaver", "runner", "waiter", "pair", "across"].includes(kind)) this.people.spawn(kind);
+    else if (["walker", "leaver", "runner", "waiter", "pair", "family", "across"].includes(kind)) this.people.spawn(kind);
     else if (kind === "fireworks") this._volley();
   }
 
@@ -331,7 +331,7 @@ export class StreetEvents {
       this.deck.unshift(card); this.recent.pop(); path = null;
     }
     if (!path) return null;
-    const vmax = rand(8.5, 12);
+    const vmax = rand(5.5, 7.5);            // an unhurried evening: ~20-27 km/h
     const v = {
       path, name, s: 0, v: vmax * 0.8, vmax, police: !!opts.police, ambulance: !!opts.ambulance,
       emergency: !!(opts.police || opts.ambulance), stopI: 0, amber: {},
@@ -499,16 +499,16 @@ export class StreetEvents {
   update(dt, now) {
     if (now >= this.nextCar) {
       const got = this._car();
-      this.nextCar = now + (got ? rand(4, 14) : 1.5);   // busy start: try again shortly
+      this.nextCar = now + (got ? rand(14, 30) : 2.5);   // a quiet street: a car every so often
     }
     if (now >= this.nextInbound) {
       // someone is always on the way toward the window
       const got = this._car({ route: rnd() < 0.55 ? "toward" : "away" });
-      this.nextInbound = now + (got ? rand(3.5, 8) : 1.0);
+      this.nextInbound = now + (got ? rand(10, 22) : 2.0);
     }
     // emergency vehicles: a police car every ~1.5-3 min, an ambulance every ~2.5-5 min
-    if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(80, 170); }
-    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(150, 300); }
+    if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(240, 480); }
+    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(420, 840); }
     if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(240, 600); }
 
     this._dt = dt;

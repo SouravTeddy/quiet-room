@@ -70,7 +70,7 @@ void main() {
 const COMPOSITE_FRAG = /* glsl */`
 uniform sampler2D tSharp, tBlur, tWater, tMist;
 uniform vec2 res;
-uniform float time, bright, lamp, refr, dbg;
+uniform float time, bright, lamp, refr, dbg, focus;
 uniform vec3 sweep;   // car glare across the window: x (uv), width, strength
 uniform vec3 wash;    // coloured light on the glass (police lights, fireworks)
 uniform vec2 lampPos;
@@ -106,10 +106,12 @@ void main() {
        + vec3(0.62, 0.72, 0.92) * specSky * 0.18;
 
   // the glass between drops: blurred city behind a breath of mist
-  vec3 blur = texture2D(tBlur, uv).rgb;
+  // (when someone is out there, your eyes settle on the street: the view between drops sharpens a little)
+  vec3 blurT = texture2D(tBlur, uv).rgb;
+  vec3 blur = mix(blurT, mix(texture2D(tSharp, uv).rgb, blurT, 0.25), focus);
   float mist = texture2D(tMist, uv).a;
   vec3 fog = vec3(0.06, 0.072, 0.11);
-  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42);
+  vec3 glass = mix(blur, blur * 0.7 + fog, mist * 0.42 * (1.0 - focus * 0.6));
 
   // light from outside reaching the glass: a soft coloured wash on the fog...
   glass += wash * (0.55 + mist * 0.9);
@@ -122,7 +124,7 @@ void main() {
   vec3 col = mix(glass, seen, a);
 
   // soft bloom from the lights behind the glass
-  col += blur * (0.16 + bright * 0.26);
+  col += blurT * (0.16 + bright * 0.26);
 
   // the lamp inside the room, in front of the glass
   vec2 lp = uv - lampPos; lp.x *= aspect;
@@ -394,7 +396,7 @@ export class RainScene {
         tSharp: { value: this.rtSharp.texture }, tBlur: { value: this.rtB.texture },
         tWater: { value: this.waterTex }, tMist: { value: this.mistTex },
         res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 }, bright: { value: 0 },
-        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 },
+        lamp: { value: 1 }, refr: { value: 300 }, dbg: { value: 0 }, focus: { value: 0 },
         sweep: { value: new THREE.Vector3(0.5, 0.2, 0) }, wash: { value: new THREE.Vector3(0, 0, 0) }, lampPos: { value: new THREE.Vector2(0.1, 0.1) },
       },
     });
@@ -512,6 +514,14 @@ export class RainScene {
     const cu = this.compMat.uniforms;
     cu.time.value = t;
     cu.bright.value = this.brighten;
+    // focus settles on the street (slowly) while someone is in view, and drifts back when they've gone
+    let watch = 0;
+    this._fv = this._fv || new THREE.Vector3();
+    for (const p of this.events.people.list) {
+      this._fv.set(p.x, ROAD_Y + 1, p.z).project(this.camera);
+      if (Math.abs(this._fv.x) < 1.05 && Math.abs(this._fv.y) < 1.2 && this._fv.z < 1) watch = 1;
+    }
+    cu.focus.value += (0.85 * watch - cu.focus.value) * Math.min(1, dt * (watch ? 0.6 : 0.25));
     cu.lamp.value = 0.92 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.15;
     this.quad.material = this.compMat;
     r.setRenderTarget(null);

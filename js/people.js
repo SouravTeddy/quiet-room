@@ -81,21 +81,33 @@ void main() {
   float t = length(vW - camPos), tEnd = t + 4.5;
   float step = mirror > 0.5 ? 0.6 : 0.95;
   bool hit = false; vec3 p;
-  float cover = 0.0;
+  float dmin = 1e5; vec3 pm = ro;                          // closest the ray came to the body
   for (int i = 0; i < 90; i++) {
     p = ro + rd * t;
     float d = body(toBody(p));
     float px = t * pixel;                                   // one screen pixel at this distance
-    cover = max(cover, 1.0 - d / (px * 1.3));
+    if (d / px < dmin) { dmin = d / px; pm = p; }
     if (d < 0.0006 * t + 0.0008) { hit = true; break; }
     t += max(d * step, 0.0015);
     if (t > tEnd) break;
   }
   if (mirror > 0.5) { if (!hit || p.y > ground) discard; outColor = vec4(base * 0.6, alpha); return; }
   if (!hit) {
-    // just outside the outline: a soft partial pixel (smooth edges instead of jaggies)
-    if (cover <= 0.02) discard;
-    outColor = vec4(base, clamp(cover, 0.0, 1.0));
+    // outside the body: a feathered edge (a soft, out-of-focus outline) and, when a light is
+    // behind them, a glow spilling around them through the wet air
+    float halo = 0.0; vec3 hc = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+      vec3 Lv = lp[i].xyz - pm; float d = length(Lv); vec3 L = Lv / max(d, 1e-3);
+      float cone = smoothstep(0.72, 0.95, dot(-L, normalize(ld[i])));
+      float a = lp[i].w * cone / (1.0 + d * d / 45.0) * smoothstep(0.1, 0.9, dot(L, rd));
+      halo += a; hc += lc[i] * a;
+    }
+    float aBody = clamp(1.0 - dmin / 5.0, 0.0, 1.0); aBody *= aBody;
+    float aHalo = clamp(halo * 0.3, 0.0, 0.5) * exp(-dmin / 9.0) * smoothstep(22.0, 12.0, dmin);
+    float a = aBody + aHalo;
+    if (a < 0.01) discard;
+    vec3 c = (base * aBody + (hc / max(halo, 1e-4)) * aHalo) / a;
+    outColor = vec4(c, min(a, 1.0));
     return;
   }
   vec4 clip = vp * vec4(p, 1.0);
@@ -114,31 +126,36 @@ void main() {
     float diff = max(dot(N, L), 0.0);
     float edge = smoothstep(0.4, 1.0, 1.0 - clamp(dot(N, V), 0.0, 1.0));
     float behind = smoothstep(0.2, 0.85, dot(L, -V));
-    col += lc[i] * att * fabric * (diff * 0.22 * (1.0 - behind) + edge * behind * 0.85);
+    col += lc[i] * att * fabric * (diff * 0.16 * (1.0 - behind) + edge * behind * 0.6);
   }
+  // a faint cool sheen from the city sky on the outline, so they never vanish completely
+  col += vec3(0.035, 0.045, 0.07) * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
   outColor = vec4(col, 1.0);
 }`;
 
 class Figure {
   constructor(world, o) {
+    const child = (this.child = !!o.child);
     const fem = o.fem ?? rnd() < 0.5;
     this.fem = fem;
-    this.H = o.height ?? (fem ? rand(1.56, 1.74) : rand(1.68, 1.9));
+    this.H = o.height ?? (child ? rand(1.0, 1.3) : fem ? rand(1.58, 1.72) : rand(1.72, 1.88));
     const H = this.H;
-    const build = (this.build = o.build ?? rand(0.92, 1.12));
+    const build = (this.build = o.build ?? (child ? 0.95 : rand(0.95, 1.1)));
     this.L = {
       thigh: 0.245 * H, shin: 0.25 * H, ankle: 0.04 * H, torso: 0.3 * H, neck: 0.07 * H,
-      head: 0.05 * H, shoulder: (fem ? 0.1 : 0.118) * H * Math.sqrt(build), hip: (fem ? 0.056 : 0.052) * H,
+      head: (child ? 0.064 : 0.05) * H, shoulder: (child ? 0.1 : fem ? 0.1 : 0.12) * H * Math.sqrt(build), hip: (fem ? 0.056 : 0.052) * H,
       upper: 0.17 * H, fore: 0.155 * H,
     };
     // outfit
-    this.coat = o.coat ?? rnd() < (fem ? 0.4 : 0.45);
-    this.skirt = !this.coat && fem && (o.skirt ?? rnd() < 0.35);
-    this.umbrella = o.umbrella ?? rnd() < 0.45;
-    this.hood = !this.umbrella && (o.hood ?? rnd() < 0.3);
-    this.hat = !this.umbrella && !this.hood ? (o.hat ?? pick([null, null, null, "beanie", "cap", "brim"])) : null;
-    this.hair = this.hood || this.hat === "beanie" ? "short" : (o.hair ?? (fem ? pick(["long", "long", "bun", "pony", "bob"]) : pick(["short", "short", "short", "bob"])));
-    this.backpack = o.backpack ?? (!this.coat && rnd() < 0.3);
+    // only what reads in a silhouette: a coat or a dress, an umbrella, a bag, long hair or a hood
+    this.coat = o.coat ?? (!child && rnd() < (fem ? 0.4 : 0.5));
+    this.skirt = !this.coat && fem && !child && (o.skirt ?? rnd() < 0.45);
+    this.umbrella = o.umbrella ?? rnd() < (child ? 0.2 : 0.45);
+    this.hood = !this.umbrella && (o.hood ?? rnd() < (child ? 0.5 : 0.25));
+    this.hat = null;
+    this.hair = this.hood ? "short" : (o.hair ?? (fem && rnd() < 0.6 ? "long" : "short"));
+    this.backpack = o.backpack ?? (child ? rnd() < 0.5 : !this.coat && rnd() < 0.2);
+    this.bag = !this.backpack && !child && (o.bag ?? rnd() < 0.35);
     this.coatLen = rand(0.26, 0.33) * H; this.skirtLen = rand(0.16, 0.24) * H;
     this.canopyR = rand(0.48, 0.58);
 
@@ -205,7 +222,10 @@ class Figure {
   end(camera) {
     const u = this.mat.uniforms;
     u.count.value = this.n;
-    const pad = 0.03;
+    // room around the body for the soft edge and the glow (~24 pixels at their distance)
+    const cx = (this.min.x + this.max.x) / 2, cz = (this.min.z + this.max.z) / 2;
+    const dist = Math.hypot(cx - camera.position.x, cz - camera.position.z);
+    const pad = Math.max(0.05, dist * 2 * Math.tan((camera.fov * Math.PI) / 360) / Math.max(200, innerHeight) * 26);
     const mn = this.min.clone().addScalar(-pad), mx = this.max.clone().addScalar(pad);
     this.box.position.copy(mn).add(mx).multiplyScalar(0.5);
     this.box.scale.copy(mx).sub(mn);
@@ -246,13 +266,14 @@ class Figure {
         this.ell(pos, quat, (f ? 0.1 : 0.088) * bk, 0.078, 0.068 * bk, 0.04, V3(0, -0.095, 0));
         this.ell(pos, quat, (f ? 0.09 : 0.104) * bk, 0.1, (f ? 0.064 : 0.068) * bk, 0.05, V3(0, 0.05, 0));
         if (this.backpack) this.ell(pos, quat, 0.095, 0.125, 0.05, 0.012, V3(0, 0.04, -0.105 * bk));
+        // a bag on a shoulder strap, hanging at the hip
+        if (this.bag) this.ell(pos, quat, 0.03, 0.075, 0.085, 0.01, V3(-0.125 * bk, -0.15, 0.0));
         break;
       }
       case "shL": case "shR": this.ell(pos, quat, 0.032 * bk, 0.028, 0.032 * bk, 0.028); break;
       case "head": {
-        this.ell(pos, quat, 0.042, 0.055, 0.05, 0.02);
-        this.ell(pos, quat, 0.032, 0.03, 0.038, 0.02, V3(0, -0.026, 0.012));        // jaw
-        this.ell(pos, quat, 0.006, 0.011, 0.012, 0.008, V3(0, -0.004, 0.046));      // nose
+        const hs = this.child ? 1.28 : 1;
+        this.ell(pos, quat, 0.045 * hs, 0.058 * hs, 0.053 * hs, 0.025);
         this._headwear(pos, quat, V3);
         break;
       }
@@ -353,6 +374,13 @@ export class People {
       const b = this._add({ mode: "walk", fem: !fem, umbrella: a.f.umbrella ? false : undefined, path: [[-6.2, z0 - 0.7], [NEAR + 0.35, z0 + 0.4], [NEAR + 0.35, 26]] });
       b.vWalk = a.vWalk; return a;
     }
+    if (kind === "family") {
+      // a parent and a child walking slowly toward the window, the child on the inside
+      const z0 = rand(-12, -9);
+      const a = this._add({ mode: "walk", umbrella: rnd() < 0.6, path: [[-6.2, z0], [NEAR - 0.3, z0 + 1], [NEAR - 0.3, 26]] });
+      const b = this._add({ mode: "walk", child: true, umbrella: false, path: [[-6.2, z0 - 0.6], [NEAR + 0.3, z0 + 0.5], [NEAR + 0.3, 26]] });
+      a.vWalk = b.vWalk = Math.min(a.vWalk, 0.9); return a;
+    }
     if (kind === "across") {
       // on the far pavement, walking past opposite the window
       return this._add({ mode: "walk", path: [[FAR_SIDE, -14], [FAR_SIDE, 26]] });
@@ -364,7 +392,7 @@ export class People {
     const [x, z] = o.path[0];
     const p = {
       f, path: o.path, i: 1, x, z, v: 0, mode: o.mode, phase: rnd(), t: 0,
-      vWalk: rand(1.2, 1.55) * f.H / 1.75, vRun: rand(3.2, 4.2),
+      vWalk: rand(0.95, 1.2) * Math.sqrt(f.H / 1.75), vRun: rand(2.8, 3.4),
       heading: Math.atan2(o.path[1][0] - x, o.path[1][1] - z), turnRate: 0, acc: 0,
       waiting: 0, done: false, breath: rnd() * 10, look: 0,
     };
@@ -438,12 +466,12 @@ export class People {
     // how much of a run this is (blends walk -> run gait)
     const run = Math.min(1, Math.max(0, (v - 2.0) / 1.2));
     const beta = 0.62 - 0.26 * run;                               // share of the cycle a foot is on the ground
-    const cadence = (1.0 + 0.55 * Math.min(v, 1.6)) * (1 - run) + (2.6 + 0.1 * v) * run;   // steps per second
+    const cadence = (1.55 + 0.3 * Math.min(v, 1.6)) * Math.sqrt(1.75 / H) * (1 - run) + (2.6 + 0.1 * v) * run;   // steps per second (short steps, no lunging)
     const fq = Math.max(0.25, cadence / 2);                       // strides per second
     if (v > 0.03) p.phase = (p.phase + fq * dt) % 1;
     else p.phase += (Math.round(p.phase * 2) / 2 - p.phase) * Math.min(1, dt * 3);   // settle feet together
     const S = v * beta / fq;                                      // distance the body covers while a foot is planted
-    const lift = (0.06 + 0.12 * run) * H;
+    const lift = (0.032 + 0.1 * run) * H;
 
     const base = new THREE.Vector3(p.x, 0, p.z);
     f.g = groundY(p.x, p.z);
@@ -490,14 +518,15 @@ export class People {
     }
     // hips: inverted-pendulum bob (walk: high mid-stance; run: high in flight), and low enough for IK
     const leg = L.thigh + L.shin;
-    const gAvg = (feet[0].pos.y + feet[1].pos.y) / 2 - L.ankle;
+    // the ground under them (not the lifted foot: that made the whole body hop with every step)
+    const gAvg = f.g;
     const bobPhase = run > 0.5 ? (beta + 0.5) / 2 : beta / 2;
-    const bob = (0.012 + 0.025 * run) * H * Math.cos(4 * Math.PI * (p.phase - bobPhase)) * Math.min(1, v / 0.8);
+    const bob = (0.0 + 0.026 * run) * H * Math.cos(4 * Math.PI * (p.phase - bobPhase)) * Math.min(1, v / 0.8);
     // idle: breathing and slow weight shift (idle-web-animation's layered motions)
     p.breath += dt;
     const idle = Math.max(0, 1 - v / 0.3);
     const sway = idle * 0.012 * H * Math.sin(p.breath * 0.55);
-    let hipY = gAvg + L.ankle + leg * (0.965 - 0.07 * run) + bob;
+    let hipY = gAvg + L.ankle + leg * (0.925 - 0.05 * run) + bob;
     const hip = base.clone().addScaledVector(side, sway); hip.y = hipY;
     for (const ft of feet) {
       const hp = hip.clone().addScaledVector(side, ft.sideSign * L.hip);
@@ -505,9 +534,10 @@ export class People {
       const maxY = ft.pos.y + Math.sqrt(Math.max(0, (leg * 0.998) ** 2 - dh * dh));
       if (hip.y > maxY) hip.y = maxY;
     }
+    p.hipY = hip.y;
     // torso: lean into speed and acceleration, counter-twist the shoulders
-    const lean = 0.05 + 0.16 * run + Math.max(-0.08, Math.min(0.12, p.acc * 0.04));
-    const twist = (0.1 + 0.08 * run) * Math.sin(2 * Math.PI * p.phase) * Math.min(1, v / 0.8);
+    const lean = 0.035 + 0.14 * run + Math.max(-0.08, Math.min(0.12, p.acc * 0.04));
+    const twist = (0.045 + 0.06 * run) * Math.sin(2 * Math.PI * p.phase) * Math.min(1, v / 0.8);
     const spineDir = up.clone().multiplyScalar(Math.cos(lean)).addScaledVector(fwd, Math.sin(lean)).normalize();
     const breathe = 1 + idle * 0.012 * Math.sin(p.breath * 1.6);
     const neck = hip.clone().addScaledVector(spineDir, L.torso * breathe);
@@ -542,7 +572,7 @@ export class People {
       f._place("foot" + ft.s, ankle.clone().add(new THREE.Vector3(0, -L.ankle * 0.55, 0)), fq2);
     }
     // arms: swing opposite to the legs; bent elbows when running
-    const swingA = (0.32 + 0.5 * run) * Math.min(1, v / 0.9);
+    const swingA = (0.19 + 0.45 * run) * Math.min(1, v / 0.9);
     for (const [s, sideSign, off] of [["L", -1, 0.5], ["R", 1, 0]]) {
       const sh = neck.clone().addScaledVector(spineDir, -0.035 * H).addScaledVector(shoulderAxis, sideSign * L.shoulder);
       const holding = f.umbrella && s === "R";

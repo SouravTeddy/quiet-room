@@ -52,6 +52,10 @@ function onLights(add, remove, reset) {
 session = new Session({ scene, audio, hud, presence });
 session.onRearm(() => stillness.arm());
 
+// street sounds follow the traffic outside
+scene.onSplash = (xFrac, strength) => audio.splash(strength, (xFrac - 0.5) * 1.6);
+scene.events.onTraffic = (level, pan) => audio.traffic(level, pan);
+
 // ---- sound button (arrival screen and end card) -------------------------------
 const soundCtl = document.getElementById("soundCtl");
 const soundBtn = document.getElementById("soundBtn");

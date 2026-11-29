@@ -157,6 +157,38 @@ export class Raindrops {
     this.mctx.globalAlpha = 1;
   }
 
+  // Spray from a car passing close: a burst of drops across the lower part of the
+  // glass, thrown in the direction the car is moving, plus a fine mist of droplets.
+  // From then on they behave like any other rain: sit, merge, slide.
+  splash(xFrac = 0.5, strength = 1, dir = 1) {
+    const o = this.opts;
+    const cx = xFrac * this.vw;
+    const n = Math.round((this.lite ? 45 : 85) * strength);
+    for (let i = 0; i < n; i++) {
+      // spread wider downstream of the car
+      const spread = (Math.random() * 2 - 1) * this.vw * 0.22 + dir * Math.random() * this.vw * 0.12;
+      const y = V_H * (1.02 - Math.pow(Math.random(), 1.4) * 0.5);       // thrown up from below: dense at the bottom
+      const r = randPow(o.minR * 0.6, o.maxR * 1.0, 1.7);
+      this._newDrop({
+        x: cx + spread, y, r,
+        momentum: Math.random() < 0.25 ? rand(0, 2.5) : 0,
+        momentumX: dir * rand(0, 1.5),
+        spreadX: rand(0.6, 1.6), spreadY: rand(0.6, 1.4),
+      });
+    }
+    // fine spray
+    const g = this.dctx;
+    g.globalCompositeOperation = "source-over";
+    const m = Math.round((this.lite ? 260 : 520) * strength);
+    for (let i = 0; i < m; i++) {
+      const x = cx + (Math.random() * 2 - 1) * this.vw * 0.3 + dir * Math.random() * this.vw * 0.1;
+      const y = V_H * (1 - Math.pow(Math.random(), 1.3) * 0.6);
+      const r = randPow(1.2, 3.2, 2);
+      const spr = this.sprites[1 + ((Math.random() * 3) | 0)];
+      g.drawImage(spr, (x - r) * this.s, (y - r) * this.s, r * 2 * this.s, r * 2 * this.s);
+    }
+  }
+
   update(dt, draw = true) {
     const o = this.opts;
     const ts = Math.min(dt * 60, 1.5);

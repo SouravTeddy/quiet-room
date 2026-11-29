@@ -14,7 +14,7 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
 import { Raindrops } from "./raindrops.js";
-import { StreetEvents } from "./events.js";
+import { StreetEvents, ROAD_Y } from "./events.js";
 
 THREE.ColorManagement.enabled = false;
 
@@ -203,6 +203,58 @@ void main() {
   gl_FragColor = vec4(col, 1.0);
 }`;
 
+
+// ---- the street you look down -----------------------------------------------------
+const WORLD_VERT = /* glsl */`
+varying vec3 vW;
+void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+
+// wet asphalt: dark, a faint centre line, sheen toward the distance (it mirrors the sky)
+const ROAD_FRAG = /* glsl */`
+varying vec3 vW;
+float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+void main() {
+  vec3 col = vec3(0.020, 0.024, 0.036) + h(floor(vW.xz * 7.0)) * 0.006;
+  float far = smoothstep(-2.0, -28.0, vW.z);
+  col += vec3(0.035, 0.042, 0.065) * far;                         // sky in the wet road
+  // dashed centre line down your street, and the stop line at the crossroads
+  float onStreet = step(abs(vW.x), 0.07) * step(0.5, fract(vW.z * 0.22)) * step(vW.z, -5.0) * step(-16.0, vW.z);
+  float stopLine = step(abs(vW.z + 16.3), 0.12) * step(abs(vW.x), 3.0);
+  col += vec3(0.10, 0.10, 0.09) * (onStreet + stopLine) * (1.0 - far * 0.6);
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+// building fronts lining the street: storeys of windows, some lit, shop glow at ground level
+const FACADE_FRAG = /* glsl */`
+uniform float time, side;
+varying vec3 vW;
+float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void main() {
+  float y = vW.y - (${ROAD_Y.toFixed(2)});
+  // buildings of different widths and heights along the street
+  float b = floor((vW.z + 40.0) / 3.7 + side * 11.0);
+  float top = 7.0 + h1(b * 1.3 + side) * 9.0;
+  if (y > top) discard;
+  vec3 col = vec3(0.016, 0.020, 0.034) + h1(b * 3.1) * 0.012;
+  if (y > 0.2 && y < 2.0) {
+    // ground floor: shop fronts, some lit cool, some dark
+    float lit = step(0.45, h1(b * 5.7 + side));
+    vec3 shop = h1(b * 2.2) < 0.5 ? vec3(0.22, 0.34, 0.42) : vec3(0.30, 0.30, 0.34);
+    col += shop * lit * 0.55 * smoothstep(0.2, 0.6, y) * smoothstep(2.0, 1.5, y);
+  } else if (y > 2.4) {
+    vec2 cell = vec2(1.15, 1.5);
+    vec2 g = vec2(vW.z, y - 2.4) / cell;
+    vec2 id = floor(g) + vec2(b * 17.0, side * 5.0), f = fract(g);
+    float win = smoothstep(0.18, 0.28, f.x) * smoothstep(0.82, 0.72, f.x) * smoothstep(0.22, 0.32, f.y) * smoothstep(0.8, 0.7, f.y);
+    float epoch = floor(time / 53.0 + h2(id) * 7.0);
+    float lit = step(0.8, h2(id * 1.7 + epoch));
+    vec3 wc = h2(id + 3.0) < 0.7 ? vec3(0.55, 0.66, 0.92) : vec3(0.45, 0.80, 0.78);
+    col += wc * win * lit * (0.25 + 0.6 * h2(id + 9.0));
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
 export class RainScene {
   constructor(canvas) {
     this.lite = liteAuto();
@@ -233,46 +285,78 @@ export class RainScene {
     this.cityMat = new THREE.ShaderMaterial({ vertexShader: CITY_VERT, fragmentShader: CITY_FRAG, uniforms: { time: { value: 0 } }, depthWrite: false });
     const city = new THREE.Mesh(new THREE.PlaneGeometry(110, 60), this.cityMat);
     city.position.set(0, 3, -30);
+    city.renderOrder = -3;
     this.world.add(city);
+
+    // your street: the road, and the buildings either side of it
+    this.facadeMats = [];
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(90, 34), new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: ROAD_FRAG, depthWrite: false }));
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(0, ROAD_Y, -13);
+    road.renderOrder = -2;
+    this.world.add(road);
+    for (const side of [-1, 1]) {
+      // two runs of buildings per side, broken by the crossroads
+      for (const [z0, z1] of [[-4.6, -16.6], [-20.4, -30]]) {
+        const mat = new THREE.ShaderMaterial({ vertexShader: WORLD_VERT, fragmentShader: FACADE_FRAG, uniforms: { time: { value: 0 }, side: { value: side } } });
+        this.facadeMats.push(mat);
+        const len = z0 - z1, f = new THREE.Mesh(new THREE.PlaneGeometry(len, 20), mat);
+        f.rotation.y = side * -Math.PI / 2;      // facing the street
+        f.position.set(side * 6.0, ROAD_Y + 10, (z0 + z1) / 2);
+        this.world.add(f);
+      }
+    }
 
     const dot = softDot(64);
 
-    // street: lamps, traffic (headlights + tail lights), a few signs
-    const streetN = this.lite ? 70 : 130;
-    const pos = new Float32Array(streetN * 3), col = new Float32Array(streetN * 3);
-    this.traffic = [];
-    for (let i = 0; i < streetN; i++) {
-      const kind = Math.random();
-      let x = (Math.random() - 0.5) * 70, y, z, c, v = 0;
-      if (kind < 0.35) {        // street lamps: cool sodium-free LED
-        y = -6.2 + Math.random() * 0.4; z = -22 + Math.random() * 5;
-        c = [0.55, 0.66, 0.85];
-      } else if (kind < 0.62) { // headlights drifting one way
-        y = -7.6 + Math.random() * 0.3; z = -20 + Math.random() * 3; v = 0.5 + Math.random() * 0.6;
-        c = [0.78, 0.82, 0.92];
-      } else if (kind < 0.88) { // tail lights the other way
-        y = -7.9 + Math.random() * 0.3; z = -19 + Math.random() * 3; v = -(0.4 + Math.random() * 0.5);
-        c = [0.85, 0.22, 0.2];
-      } else {                  // signs: teal / blue
-        y = -5 + Math.random() * 4; z = -24 + Math.random() * 4;
-        c = Math.random() < 0.5 ? [0.3, 0.75, 0.72] : [0.35, 0.45, 0.95];
+    // the street: you look straight down it. Lamps recede along both sides,
+    // each mirrored on the wet road; a few shop signs. Traffic is in events.js.
+    const pts = [];   // [x, y, z, r, g, b]
+    const LAMP = [0.6, 0.7, 0.9];
+    for (let z = -5; z >= -29; z -= 4.2) {
+      for (const side of [-1, 1]) {
+        const x = side * (5.2 + Math.random() * 0.3), y = ROAD_Y + 4.6;
+        const k = 0.75 + Math.random() * 0.25;
+        pts.push([x, y, z, LAMP[0] * k, LAMP[1] * k, LAMP[2] * k]);
+        // its reflection on the wet road (dimmer; smeared by the blur)
+        pts.push([x, 2 * ROAD_Y - y + 0.9, z, LAMP[0] * k * 0.35, LAMP[1] * k * 0.35, LAMP[2] * k * 0.35]);
       }
-      pos.set([x, y, z], i * 3);
-      const k = 0.6 + Math.random() * 0.5;
-      col.set([c[0] * k, c[1] * k, c[2] * k], i * 3);
-      this.traffic.push(v);
     }
+    // lamps along the crossroads ahead and the road in front
+    for (let x = -26; x <= 26; x += 5.5) {
+      if (Math.abs(x) < 4) continue;
+      pts.push([x, ROAD_Y + 4.6, -18.5, LAMP[0] * 0.8, LAMP[1] * 0.8, LAMP[2] * 0.8]);
+      pts.push([x, 2 * ROAD_Y - (ROAD_Y + 4.6) + 0.9, -18.5, LAMP[0] * 0.28, LAMP[1] * 0.28, LAMP[2] * 0.28]);
+    }
+    // shop signs on the buildings either side
+    for (let i = 0; i < (this.lite ? 10 : 18); i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const c = Math.random() < 0.5 ? [0.3, 0.75, 0.72] : [0.35, 0.45, 0.95];
+      const k = 0.5 + Math.random() * 0.4;
+      pts.push([side * 5.85, ROAD_Y + 2.2 + Math.random() * 3, -5.5 - Math.random() * 10.5 - (Math.random() < 0.5 ? 0 : 15), c[0] * k, c[1] * k, c[2] * k]);
+    }
+    const pos = new Float32Array(pts.length * 3), col = new Float32Array(pts.length * 3);
+    pts.forEach((p, i) => { pos.set(p.slice(0, 3), i * 3); col.set(p.slice(3), i * 3); });
+    this.traffic = [];
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.BufferAttribute(col, 3));
     this.street = new THREE.Points(g, new THREE.PointsMaterial({
-      size: 1.15, map: dot, vertexColors: true, transparent: true, depthWrite: false,
+      size: 1.0, map: dot, vertexColors: true, transparent: true, depthWrite: false,
       blending: THREE.AdditiveBlending, sizeAttenuation: true,
     }));
     this.world.add(this.street);
 
     // life outside: cars, police lights, fireworks
     this.events = new StreetEvents(this.world, this.camera);
+    this.onSplash = null;   // audio hook, set by main
+    this.events.onSplash = (xFrac, strength, dir) => {
+      this.rain.splash(xFrac, strength, dir);
+      // the passing car's own lights catch the spray as it lands
+      const sw = this.events.sweep;
+      sw.x = xFrac; sw.w = 0.24; sw.k = Math.max(sw.k, 1.1 * strength);
+      this.onSplash?.(xFrac, strength);
+    };
 
     // the sitters
     this.lightTex = softDot(128);
@@ -357,6 +441,7 @@ export class RainScene {
     this.camera.lookAt(0, 0, -4);
 
     this.cityMat.uniforms.time.value = t;
+    for (const m of this.facadeMats) m.uniforms.time.value = t;
 
     // traffic drifts
     const p = this.street.geometry.attributes.position.array;

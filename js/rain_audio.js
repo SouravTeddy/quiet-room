@@ -119,6 +119,42 @@ export class RainAudio {
     g.cancelScheduledValues(t); g.setValueAtTime(g.value, t);
     g.linearRampToValueAtTime(m ? 0 : 1, t + 0.4);
   }
+  // ---- street sounds ---------------------------------------------------------
+  // Tyre hiss of nearby traffic: a band-passed noise bed whose level and pan follow the cars.
+  _street() {
+    const ctx = this.ctx;
+    const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    this._noise = buf;
+    const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+    const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 900; bp.Q.value = 0.6;
+    this.hissGain = ctx.createGain(); this.hissGain.gain.value = 0;
+    this.hissPan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    src.connect(bp); bp.connect(this.hissGain);
+    if (this.hissPan) { this.hissGain.connect(this.hissPan); this.hissPan.connect(this.master); } else this.hissGain.connect(this.master);
+    src.start();
+  }
+  traffic(level, pan = 0) {
+    if (!this.ctx) return;
+    if (!this.hissGain) this._street();
+    const t = this.ctx.currentTime;
+    this.hissGain.gain.setTargetAtTime(level * 0.09, t, 0.25);
+    if (this.hissPan) this.hissPan.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, pan)), t, 0.25);
+  }
+  // water thrown at the glass
+  splash(strength = 1, pan = 0) {
+    if (!this.ctx) return;
+    if (!this._noise) this._street();
+    const ctx = this.ctx, t = ctx.currentTime;
+    const src = ctx.createBufferSource(); src.buffer = this._noise;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.setValueAtTime(3200, t); lp.frequency.exponentialRampToValueAtTime(700, t + 0.7);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.11 * strength, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    src.connect(lp); lp.connect(g);
+    if (p) { p.pan.value = Math.max(-0.8, Math.min(0.8, pan)); g.connect(p); p.connect(this.master); } else g.connect(this.master);
+    src.start(t, Math.random()); src.stop(t + 1);
+  }
   soften() { if (this.rainFilter) this.rainFilter.frequency.linearRampToValueAtTime(700, this.ctx.currentTime + 8); }
   chime() { // the light-out bell: a fifth, soft decay
     if (!this.ctx) return;

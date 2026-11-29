@@ -210,7 +210,7 @@ export class StreetEvents {
     this.nextInbound = t + rand(2, 6);
     this.nextPolice = t + rand(120, 260);
     this.nextAmbulance = t + rand(240, 480);
-    this.nextFireworks = t + rand(200, 420);
+    this.nextFireworks = t + rand(45, 110);
     this.cycleOffset = rand(0, CYCLE_LEN);
     this.deck = [];
     this.recent = [];
@@ -388,6 +388,23 @@ export class StreetEvents {
 
   _volley() { this.fireworks.volley(); }
 
+  // exact position and heading at distance s along the route: interpolated between the
+  // route's sample points (snapping to them made slow cars move in little jumps)
+  _locate(v) {
+    const P = v.path.pts, A = v.path.acc, n = P.length;
+    const i = Math.min(this._index(v), n - 2);
+    if (i < 0) { v.pos.copy(P[0]); return; }
+    const seg = A[i + 1] - A[i] || 1, f = Math.min(1, Math.max(0, (v.s - A[i]) / seg));
+    v.pos.set(P[i].x + (P[i + 1].x - P[i].x) * f, P[i].y + (P[i + 1].y - P[i].y) * f);
+    // heading: blend this segment's direction into the next one's, so turns are continuous
+    const dx1 = P[i + 1].x - P[i].x, dz1 = P[i + 1].y - P[i].y;
+    const j = Math.min(i + 1, n - 2);
+    const dx2 = P[j + 1].x - P[j].x, dz2 = P[j + 1].y - P[j].y;
+    const l1 = Math.hypot(dx1, dz1) || 1, l2 = Math.hypot(dx2, dz2) || 1;
+    const hx = (dx1 / l1) * (1 - f) + (dx2 / l2) * f, hz = (dz1 / l1) * (1 - f) + (dz2 / l2) * f, hl = Math.hypot(hx, hz);
+    if (hl > 1e-6) v.dir.set(hx / hl, hz / hl);
+  }
+
   _index(v) {
     const a = v.path.acc; let lo = 0, hi = a.length - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m] <= v.s) lo = m; else hi = m - 1; }
@@ -506,7 +523,7 @@ export class StreetEvents {
     // emergency vehicles: a police car every ~1.5-3 min, an ambulance every ~2.5-5 min
     if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(240, 480); }
     if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(420, 840); }
-    if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(240, 600); }
+    if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(70, 200); }   // every 1-3 min
 
     this._dt = dt;
     this._updateSignals(now);
@@ -516,12 +533,7 @@ export class StreetEvents {
     let hiss = 0, hissPan = 0;
 
     // current position + heading of every car (for car-following)
-    for (const v of this.vehicles) {
-      const i = this._index(v), P = v.path.pts;
-      const a = P[i], b = P[Math.min(i + 1, P.length - 1)], c = P[Math.max(0, i - 1)];
-      v.pos.copy(a);
-      const dir = b.clone().sub(i + 1 < P.length ? a : c); if (dir.lengthSq() > 1e-8) v.dir.copy(dir.normalize());
-    }
+    for (const v of this.vehicles) this._locate(v);
 
     const keep = [];
     for (const v of this.vehicles) {
@@ -538,6 +550,7 @@ export class StreetEvents {
         v.braking = v.v < before - 0.02 || v.v < 0.3;
         v.s += v.v * dt;
         if (v.s >= v.path.length) { this._retire(v); continue; }
+        this._locate(v);                       // draw it where it is now, not where it was
       }
 
       const p = v.pos;

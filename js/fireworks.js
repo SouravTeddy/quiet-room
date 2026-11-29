@@ -63,13 +63,54 @@ export class Fireworks {
     this.onBoom = null;     // (strength, pan, delaySeconds)
     this.onCrackle = null;  // (count, pan, delaySeconds)
 
-    // streaks: one line segment per spark, tail dim -> head bright
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX * 6), 3));
-    g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(MAX * 6), 3));
-    g.setDrawRange(0, 0);
-    this.lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({
-      vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    // streaks: every spark is a soft glowing stroke from where it was one shutter ago to
+    // where it is now: a few pixels wide with a gaussian falloff across and rounded ends,
+    // tail dim -> head bright (one instanced quad per spark). Never a 1-pixel line, so it
+    // stays smooth at any resolution.
+    this.segPos = new Float32Array(MAX * 6);         // tail xyz, head xyz
+    this.segCol = new Float32Array(MAX * 6);         // tail rgb, head rgb
+    this.segW = new Float32Array(MAX);               // half-width in pixels
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute("corner", new THREE.BufferAttribute(new Float32Array([0, -1, 1, -1, 1, 1, 0, 1]), 2));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    const pb = new THREE.InstancedInterleavedBuffer(this.segPos, 6), cb = new THREE.InstancedInterleavedBuffer(this.segCol, 6);
+    pb.setUsage(THREE.DynamicDrawUsage); cb.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute("iA", new THREE.InterleavedBufferAttribute(pb, 3, 0));
+    g.setAttribute("iB", new THREE.InterleavedBufferAttribute(pb, 3, 3));
+    g.setAttribute("iCA", new THREE.InterleavedBufferAttribute(cb, 3, 0));
+    g.setAttribute("iCB", new THREE.InterleavedBufferAttribute(cb, 3, 3));
+    const wb = new THREE.InstancedBufferAttribute(this.segW, 1); wb.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute("iW", wb);
+    g.instanceCount = 0;
+    this._pb = pb; this._cb = cb; this._wb = wb;
+    this.res = new THREE.Vector2(1280, 800);
+    this.lines = new THREE.Mesh(g, new THREE.ShaderMaterial({
+      uniforms: { res: { value: this.res } },
+      vertexShader: /* glsl */`
+        attribute vec2 corner; attribute vec3 iA, iB, iCA, iCB; attribute float iW;
+        uniform vec2 res;
+        varying vec3 vCol; varying float vU, vS, vHL, vW;
+        void main() {
+          vec4 a = projectionMatrix * viewMatrix * vec4(iA, 1.0), b = projectionMatrix * viewMatrix * vec4(iB, 1.0);
+          vec2 sa = a.xy / a.w * res * 0.5, sb = b.xy / b.w * res * 0.5;
+          vec2 d = sb - sa; float len = length(d);
+          vec2 dir = len > 1e-3 ? d / len : vec2(0.0, 1.0), nrm = vec2(-dir.y, dir.x);
+          float w = iW;
+          vec4 c = mix(a, b, corner.x);
+          float along = corner.x * 2.0 - 1.0;
+          c.xy += (nrm * corner.y * w + dir * along * w) / (res * 0.5) * c.w;
+          gl_Position = c;
+          vCol = mix(iCA, iCB, corner.x);
+          vHL = len * 0.5; vW = w; vU = along * (vHL + w); vS = corner.y;
+        }`,
+      fragmentShader: /* glsl */`
+        varying vec3 vCol; varying float vU, vS, vHL, vW;
+        void main() {
+          float du = max(abs(vU) - vHL, 0.0) / max(vW, 1e-3);
+          float a = exp(-(du * du + vS * vS) * 2.6);
+          gl_FragColor = vec4(vCol, a);
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
     this.lines.frustumCulled = false;
     world.add(this.lines);
@@ -93,12 +134,25 @@ export class Fireworks {
   }
 
   // a show: 1-4 shells, staggered, mixed types
+  // a show: never quite the same twice
   volley() {
-    const n = 1 + ((rnd() * 4) | 0);
-    let t = 0;
-    for (let i = 0; i < n; i++) {
-      this.shells.push({ wait: t, type: pick(["gold", "gold", "willow", "peony", "peony", "crossette"]) });
-      t += rand(0.7, 2.4);
+    const type = () => pick(["gold", "gold", "willow", "peony", "peony", "peony", "crossette"]);
+    const add = (o) => this.shells.push({ wait: 0, type: type(), k: rand(0.85, 1.15), ...o });
+    const r = rnd();
+    if (r < 0.28) {
+      add({});                                                         // one shell
+    } else if (r < 0.5) {
+      const t = type(), x = rand(3, 9), w = rand(0, 0.3);             // a matched pair, either side
+      add({ type: t, x: -x }); add({ type: t, x, wait: w });
+    } else if (r < 0.8) {
+      let w = 0;                                                       // a salvo
+      for (let i = 0, n = 3 + ((rnd() * 4) | 0); i < n; i++) { add({ wait: w }); w += rand(0.35, 1.6); }
+    } else if (r < 0.92) {
+      let w = 0;                                                       // small ones far off
+      for (let i = 0, n = 2 + ((rnd() * 3) | 0); i < n; i++) { add({ wait: w, k: rand(0.5, 0.7), x: pick([-1, 1]) * rand(10, 16), vy: rand(8.5, 10) }); w += rand(0.6, 2.2); }
+    } else {
+      let w = 0;                                                       // a finale
+      for (let i = 0, n = 8 + ((rnd() * 7) | 0); i < n; i++) { add({ wait: w, type: i > n - 4 ? pick(["willow", "gold"]) : type() }); w += rand(0.12, 0.55); }
     }
   }
 
@@ -110,8 +164,8 @@ export class Fireworks {
   }
 
   _launch(sh) {
-    sh.x = rand(-9, 9); sh.z = rand(-29.5, -27.5);
-    sh.y = 2; sh.vy = rand(11.5, 13.5); sh.vx = rand(-0.3, 0.3);
+    sh.x = sh.x ?? rand(-9, 9); sh.z = rand(-29.5, -27.5);
+    sh.y = 2; sh.vy = sh.vy ?? rand(9.6, 11.8); sh.vx = rand(-0.3, 0.3);
     sh.up = true; sh.trailT = 0;
     this.onBoom?.(0.25, sh.x / 15, this._delay(sh));        // the mortar's thump
   }
@@ -120,10 +174,11 @@ export class Fireworks {
 
   _burst(sh) {
     const S = SHELLS[sh.type];
-    const n = Math.round(rand(...S.n));
+    const k = sh.k ?? 1;
+    const n = Math.round(rand(...S.n) * k);
     const chem = S.chem ? pick(CHEM) : null;
     const chem2 = S.chem && rnd() < 0.35 ? pick(CHEM) : chem;
-    const speed = rand(...S.speed);
+    const speed = rand(...S.speed) * Math.sqrt(k);
     for (let i = 0; i < n; i++) {
       // even spread over a sphere; small speed scatter so the shell isn't a perfect ball
       const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = Math.sqrt(1 - u * u);
@@ -208,7 +263,8 @@ export class Fireworks {
     this.p = live;
 
     // draw: streak per spark, glowing head for stars
-    const pos = this.lines.geometry.attributes.position.array, col = this.lines.geometry.attributes.color.array;
+    const pos = this.segPos, col = this.segCol, wid = this.segW;
+    const px = Math.max(1, this.res.y / 800);                // stroke widths scale with resolution
     const hpos = this.heads.geometry.attributes.position.array, hcol = this.heads.geometry.attributes.color.array;
     let n = 0, h = 0;
     for (const s of this.p) {
@@ -231,6 +287,7 @@ export class Fireworks {
       pos[i6 + 3] = s.x; pos[i6 + 4] = s.y; pos[i6 + 5] = s.z;
       col[i6] = r * 0.15; col[i6 + 1] = g * 0.15; col[i6 + 2] = bl * 0.15;
       col[i6 + 3] = r; col[i6 + 4] = g; col[i6 + 5] = bl;
+      wid[n] = (s.star ? 1.45 : 0.75 + 0.45 * s.size) * px;
       n++;
       if (h < MAX && (s.star || s.size >= 0.6)) {
         hpos[h * 3] = s.x; hpos[h * 3 + 1] = s.y; hpos[h * 3 + 2] = s.z;
@@ -244,11 +301,11 @@ export class Fireworks {
       pos[i6] = sh.x; pos[i6 + 1] = sh.y - sh.vy * SHUTTER; pos[i6 + 2] = sh.z;
       pos[i6 + 3] = sh.x; pos[i6 + 4] = sh.y; pos[i6 + 5] = sh.z;
       col.set([c[0] * 0.3, c[1] * 0.3, c[2] * 0.3, c[0] * 1.6, c[1] * 1.6, c[2] * 1.6], i6);
+      wid[n] = 1.2 * px;
       n++;
     }
-    this.lines.geometry.setDrawRange(0, n * 2);
-    this.lines.geometry.attributes.position.needsUpdate = true;
-    this.lines.geometry.attributes.color.needsUpdate = true;
+    this.lines.geometry.instanceCount = n;
+    this._pb.needsUpdate = true; this._cb.needsUpdate = true; this._wb.needsUpdate = true;
     this.heads.geometry.setDrawRange(0, h);
     this.heads.geometry.attributes.position.needsUpdate = true;
     this.heads.geometry.attributes.color.needsUpdate = true;

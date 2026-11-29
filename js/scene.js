@@ -372,7 +372,8 @@ export class RainScene {
 
   _buildPost() {
     const rtOpts = { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, type: THREE.HalfFloatType };
-    this.rtSharp = new THREE.WebGLRenderTarget(4, 4, { ...rtOpts, depthBuffer: true });
+    // multisampled (smooth edges on thin bright things) except on low-power devices
+    this.rtSharp = new THREE.WebGLRenderTarget(4, 4, { ...rtOpts, depthBuffer: true, samples: this.lite ? 0 : 4 });
     this.rtA = new THREE.WebGLRenderTarget(4, 4, rtOpts);
     this.rtB = new THREE.WebGLRenderTarget(4, 4, rtOpts);
 
@@ -514,6 +515,9 @@ export class RainScene {
     const cu = this.compMat.uniforms;
     cu.time.value = t;
     cu.bright.value = this.brighten;
+    // during fireworks you look out at them: the view between the drops sharpens, then softens after
+    const show = this.events.fireworks.p.length > 40 || this.events.fireworks.shells.some((s) => s.up) ? 1 : 0;
+    cu.focus.value += (0.7 * show - cu.focus.value) * Math.min(1, dt * (show ? 0.8 : 0.3));
     cu.lamp.value = 0.92 + Math.sin(t * 3.1) * 0.03 + Math.sin(t * 7.7) * 0.02 + this.brighten * 0.15;
     this.quad.material = this.compMat;
     r.setRenderTarget(null);
@@ -531,6 +535,7 @@ export class RainScene {
     this.camera.updateProjectionMatrix();
     const sharpK = this.lite ? 0.6 : 0.8;
     this.rtSharp.setSize(Math.round(W * sharpK), Math.round(H * sharpK));
+    this.events?.fireworks?.res.set(this.rtSharp.width, this.rtSharp.height);
     this.rtA.setSize(Math.max(2, Math.round(W / 4)), Math.max(2, Math.round(H / 4)));
     this.rtB.setSize(Math.max(2, Math.round(W / 4)), Math.max(2, Math.round(H / 4)));
     // the glass simulation runs at reduced resolution; drops are smooth anyway

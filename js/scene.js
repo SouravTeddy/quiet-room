@@ -323,7 +323,8 @@ export class RainScene {
         const len = z0 - z1, f = new THREE.Mesh(new THREE.PlaneGeometry(len, 20), mat);
         f.rotation.y = side * -Math.PI / 2;      // facing the street
         f.position.set(side * 6.0, ROAD_Y + 10, (z0 + z1) / 2);
-        f.layers.enable(2);
+        // (not an occluder for the fireworks: through the wet glass these walls are only blur,
+        // so sparks cut off by them looked like invisible pillars)
         this.world.add(f);
       }
     }

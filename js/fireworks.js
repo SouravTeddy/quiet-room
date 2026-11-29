@@ -237,7 +237,8 @@ export class Fireworks {
     // shells: wait, rise (shedding a gold tail), burst at the top
     const keep = [];
     for (const sh of this.shells) {
-      if (sh.wait > 0) { sh.wait -= dt; if (sh.wait <= 0) this._launch(sh); keep.push(sh); continue; }
+      // waiting to go up (a shell due 'now' has wait 0 and must launch too: it used to be skipped)
+      if (!sh.up) { sh.wait -= dt; if (sh.wait <= 0) this._launch(sh); keep.push(sh); continue; }
       if (sh.up) {
         const e = Math.exp(-0.35 * dt), vt = -G / 0.35;
         sh.vy = vt + (sh.vy - vt) * e;

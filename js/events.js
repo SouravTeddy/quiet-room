@@ -209,7 +209,7 @@ export class StreetEvents {
     this.nextCar = t + rand(5, 10);
     this.nextInbound = t + rand(2, 6);
     this.nextPolice = t + rand(25, 60);           // first one within the first minute
-    this.nextAmbulance = t + rand(50, 100);
+    this.nextAmbulance = t + rand(30, 60);
     this.nextFireworks = t + rand(15, 40);
     this.cycleOffset = rand(0, CYCLE_LEN);
     this.deck = [];
@@ -392,8 +392,8 @@ export class StreetEvents {
       v.s = 0; this._locate(v);
     } else {
       // on a call: usually straight along your street, past the window
-      const r = rnd();
-      this._car({ ambulance: true, force: true, ...(r < 0.75 ? { route: rnd() < 0.55 ? "toward" : "away" } : {}) });
+      // always on your street (a cross-street route far off was too easy to miss)
+      this._car({ ambulance: true, force: true, route: rnd() < 0.6 ? "toward" : "away" });
     }
   }
 
@@ -535,7 +535,7 @@ export class StreetEvents {
     }
     // emergency vehicles: a police car every ~1.5-3 min, an ambulance every ~2.5-5 min
     if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(70, 150); }       // every ~1-2.5 min
-    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(120, 240); }   // every ~2-4 min
+    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(90, 150); }   // every ~1.5-2.5 min
     if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(50, 110); }   // every ~1-2 min
 
     this._dt = dt;

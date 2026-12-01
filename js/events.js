@@ -208,9 +208,9 @@ export class StreetEvents {
     const t = performance.now() / 1000;
     this.nextCar = t + rand(5, 10);
     this.nextInbound = t + rand(2, 6);
-    this.nextPolice = t + rand(120, 260);
-    this.nextAmbulance = t + rand(240, 480);
-    this.nextFireworks = t + rand(45, 110);
+    this.nextPolice = t + rand(25, 60);           // first one within the first minute
+    this.nextAmbulance = t + rand(50, 100);
+    this.nextFireworks = t + rand(15, 40);
     this.cycleOffset = rand(0, CYCLE_LEN);
     this.deck = [];
     this.recent = [];
@@ -526,9 +526,9 @@ export class StreetEvents {
       this.nextInbound = now + (got ? rand(10, 22) : 2.0);
     }
     // emergency vehicles: a police car every ~1.5-3 min, an ambulance every ~2.5-5 min
-    if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(240, 480); }
-    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(420, 840); }
-    if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(70, 200); }   // every 1-3 min
+    if (now >= this.nextPolice) { this._police(); this.nextPolice = now + rand(70, 150); }       // every ~1-2.5 min
+    if (now >= this.nextAmbulance) { this._ambulance(); this.nextAmbulance = now + rand(120, 240); }   // every ~2-4 min
+    if (now >= this.nextFireworks) { this._volley(); this.nextFireworks = now + rand(50, 110); }   // every ~1-2 min
 
     this._dt = dt;
     this._updateSignals(now);

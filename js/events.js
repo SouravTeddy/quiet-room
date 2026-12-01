@@ -366,11 +366,14 @@ export class StreetEvents {
   _police() {
     if (this.vehicles.some((v) => v.police)) return;
     if (rnd() < 0.4) {
-      // parked at the kerb up your street, lights going
-      const v = this._car({ police: true, route: "toward", force: true });
+      // comes out from behind the window, pulls into the kerb up the street with its lights
+      // going, waits, then pulls out and drives off up the street
+      const v = this._car({ police: true, route: "away", force: true });
       const z = rand(-14, -9);
-      v.path = route([4.6, z - 0.01], [4.6, z]);
-      v.parked = rand(20, 32); v.v = 0; v.vmax = 0;
+      v.path = route([LANE_OUT, NEAR_END], [LANE_OUT, z + 12], [4.6, z]);
+      v.parkFor = rand(20, 32);
+      v.leave = route([4.6, z], [LANE_OUT, z - 12], [LANE_OUT, FAR_Z]);
+      v.s = 0; this._locate(v);
     } else {
       this._car({ police: true, force: true });
     }
@@ -379,11 +382,14 @@ export class StreetEvents {
   _ambulance() {
     if (this.vehicles.some((v) => v.ambulance)) return;
     if (rnd() < 0.3) {
-      // stopped at the kerb across the street, attending, beacons going
+      // comes down the street, pulls into the kerb on your side, attends with its beacons
+      // going, then pulls out and drives on past the window
       const v = this._car({ ambulance: true, route: "toward", force: true });
       const z = rand(-15, -10);
-      v.path = route([-4.5, z - 0.01], [-4.5, z]);
-      v.parked = rand(25, 40); v.v = 0; v.vmax = 0;
+      v.path = route([LANE_IN, FAR_Z], [LANE_IN, z - 12], [-4.5, z]);
+      v.parkFor = rand(25, 40);
+      v.leave = route([-4.5, z], [LANE_IN, z + 12], [LANE_IN, NEAR_END]);
+      v.s = 0; this._locate(v);
     } else {
       // on a call: usually straight along your street, past the window
       const r = rnd();
@@ -420,6 +426,8 @@ export class StreetEvents {
   _targetSpeed(v, i, now) {
     const P = v.path;
     let vt = v.vmax;
+    // about to park: come to a gentle stop at the end of the route
+    if (v.parkFor) vt = Math.min(vt, Math.sqrt(2 * DECEL * 0.6 * Math.max(0, P.length - 0.3 - v.s)));
     // slow down before (and through) a turn, not in it
     for (let j = i; j < P.pts.length && P.acc[j] - v.s < 28; j++) {
       vt = Math.min(vt, Math.sqrt(P.vmaxCurve[j] ** 2 + 2 * DECEL * Math.max(0, P.acc[j] - v.s)));
@@ -546,7 +554,13 @@ export class StreetEvents {
       const i = this._index(v);
       if (v.parked != null) {
         v.parked -= dt;
-        if (v.parked <= 0) { this._retire(v); continue; }
+        if (v.parked <= 0) {
+          if (!v.leave) { this._retire(v); continue; }
+          // pull out and drive off (lights stay on: no fade at the start of this route)
+          v.path = v.leave; v.leave = null; v.s = 0; v.v = 0; v.parked = null;
+          v.stopI = 0; v.amber = {}; v.noFadeIn = true; v.splashed = false;
+          this._locate(v);
+        }
       } else {
         const vt = this._targetSpeed(v, i, now);
         const before = v.v;
@@ -554,18 +568,21 @@ export class StreetEvents {
         else v.v = Math.max(vt, v.v - DECEL_HARD * dt);
         v.braking = v.v < before - 0.02 || v.v < 0.3;
         v.s += v.v * dt;
+        if (v.parkFor && v.s >= v.path.length - 0.3) {
+          v.s = v.path.length - 0.3; v.v = 0; v.parked = v.parkFor; v.parkFor = null;    // at the kerb: stop
+        }
         if (v.s >= v.path.length) { this._retire(v); continue; }
         this._locate(v);                       // draw it where it is now, not where it was
       }
 
       const p = v.pos;
       let dx = v.dir.x, dz = v.dir.y;
-      if (v.parked != null) { dx = 0; dz = 1; }                       // parked facing you
       const sx = -dz, sz = dx;
       const tx = cam.x - p.x, tz = cam.z - p.y, dist = Math.hypot(tx, tz) || 1;
       const face = (dx * tx + dz * tz) / dist;                         // +1 pointing at you
       const near = 1 / (1 + dist / 9);
-      const edge = Math.min(1, v.s / 3 + (v.parked != null ? 1 : 0), (v.path.length - v.s) / 3 + (v.parked != null ? 1 : 0), v.t / 0.5)
+      const stays = v.parked != null || v.parkFor ? 1 : 0;              // stopping at the kerb, not leaving the scene
+      const edge = Math.min(1, v.s / 3 + (stays || v.noFadeIn ? 1 : 0), (v.path.length - v.s) / 3 + stays, v.t / 0.5)
         * smooth(1.0, 4.5, cam.z - p.y);                               // gone once it's beside / behind you
 
       // beams: main beam glares straight at you; dipped is aimed down at the road,

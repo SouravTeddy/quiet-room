@@ -57,7 +57,7 @@ PCT_MIN_SITS = 10                   # fewer sits than this today: no percentile 
 # and go like people, but are never logged, never in records, lights-out counts or
 # percentiles. They switch themselves off at HOUSE_UNTIL (UTC). HOUSE_LIGHTS=0 turns
 # them off immediately.
-HOUSE_LIGHTS = int(os.environ.get("HOUSE_LIGHTS", "10"))          # 0 = off; otherwise the room size wanders
+HOUSE_LIGHTS = int(os.environ.get("HOUSE_LIGHTS", "0"))           # OFF (2026-12-01): only real people in the room
 HOUSE_MIN = int(os.environ.get("HOUSE_MIN", "20"))                  # between HOUSE_MIN and HOUSE_MAX ambient sitters
 HOUSE_MAX = int(os.environ.get("HOUSE_MAX", "100"))                 # never more than this at once
 HOUSE_MODE = float(os.environ.get("HOUSE_MODE", "25"))               # most often near this; averages ~47
